@@ -17,11 +17,17 @@ FML/HybridBias/temp_param_*.lua
 FML/Argon/*
 FML/Neon/*
 
-# OS files and Python bytecode
+# OS, editor and Python bytecode
 .DS_Store
+.vscode/
 __pycache__/
 
-# Single-precision build of SimulationCode (see HybridBias/README.md)
+# Single-precision and CMake builds of SimulationCode (see HybridBias/README.md)
 FML/SimulationCode/nbody_float
-# Native builds on euclid22 (FML/build_euclid22.sh)
-FML/build_euclid22_*
+FML/build_*/
+FML/build_*.log
+build/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
