@@ -38,7 +38,7 @@ BASE = os.path.join(runs.ROOT, "results", "production_tests")
 FOF = {"fof": True, "fof_nmin_per_halo": 20, "fof_linking_length": 0.2}
 VARIANTS = [("s1001", 1001, False), ("s1001r", 1001, True), ("s1002", 1002, False), ("s1003", 1003, False)]
 LOWRES_TEST = os.path.join(runs.ROOT, "results", "lowres_wide", "R1", "test")
-TEST_SET, TEST_N, TEST_SEED = os.path.join(runs.ROOT, "results", "production_test"), 16, 20261126
+TEST_SET, TEST_N, TEST_SEED = os.path.join(runs.ROOT, "results", "production_test"), 20, 20261126
 
 
 def write_designs():
