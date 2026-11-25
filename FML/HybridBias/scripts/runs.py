@@ -138,6 +138,11 @@ def write_input_power(parameters, path):
     if model == "w0waCDM":
         class_parameters["Omega_Lambda"] = 0  # The fluid then fills the rest of the energy budget
     class_parameters.update(neutrinos(float(value("cosmology_Neffective")), float(value("cosmology_OmegaMNu"))))
+    # CLASS takes the helium fraction from its BBN table, which ends at omega_b = 0.0329: beyond it (wide priors)
+    # fix it at the value at the end of the table (it hardly affects the matter P(k))
+    omega_b = float(value("cosmology_Omegab")) * float(value("cosmology_h"))**2
+    if omega_b > 0.0328:
+        class_parameters["YHe"] = 0.2489
     ini = "output = mPk\n" + f"P_k_max_h/Mpc = {max(100.0, 1.1 * kmax)}\nk_per_decade_for_pk = 32\n"
     ini += "".join(f"{name} = {v}\n" for name, v in class_parameters.items())
     ini_file = path.removesuffix(".txt") + "_class.ini"
