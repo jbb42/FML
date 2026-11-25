@@ -1,104 +1,103 @@
 # Hybrid bias spectra
 
-Basis spectra of the hybrid Lagrangian bias expansion from COLA simulations: the matter field and the
-weights {delta_L, delta_L^2 - <delta_L^2>, s^2 - <s^2>, nabla^2 delta_L}, evaluated at the particles'
-Lagrangian positions q, advected with the particles, and all 15 auto and cross power spectra, written by
-`FML/SimulationCode` to `snapshot_*/hybridbias_z<z>.txt`. (Until November 2026 this project was `LagrangianBias/` and ran
-its own `LagrangianBias.h` in COLASolver; see "Runs made with COLASolver" below.)
+Basis spectra of the hybrid Lagrangian bias expansion from COLA simulations, for an emulator of how modified gravity
+changes them. `FML/SimulationCode` evaluates the matter field and the weights {delta_L, delta_L^2 - <delta_L^2>,
+s^2 - <s^2>, nabla^2 delta_L} at the particles' Lagrangian positions, advects them with the particles and writes all 15
+auto and cross power spectra P_ij(k). The production runs pair GR with mu(a) = 1 + A a^n from the same initial
+conditions, over a Latin hypercube of cosmologies, and the emulator target is the change
+D_ij = (P_mu - P_GR) / sqrt(P_ii^GR P_jj^GR). (Until November 2026 the project was `LagrangianBias/` and ran its own
+`LagrangianBias.h` in COLASolver; see "Runs made with COLASolver" at the end.)
 
-Quick test (3 s, 128^3 particles in 256 Mpc/h, from this folder, after building `../SimulationCode`):
+## What is where
 
-```
-python3 scripts/runs.py tests/quick simulation_boxsize=256.0 particle_Npart_1D=128 force_nmesh=128 pofk_nmesh=128 "timestep_nsteps=[10]" ntasks=8
-```
-
-## Scripts
-
-| Script | What it does |
+| | |
 |---|---|
-| `scripts/runs.py` | Runs SimulationCode with any parameters of `parameterfile.lua` changed: `run()` for one run, `scan()` for a set |
-| `scripts/plot_page.py` | All 15 spectra on one page, at most 5 lines per page (more are split into pages varying one parameter) |
-| `scripts/plot_single.py` | One file per spectrum (`P_00.pdf`, ...), with every curve in one figure |
-| `scripts/spectra.py` | Loads the spectra of runs and combines them (means, ratios, f(R)/GR boosts) into figures for the two above |
-| `scripts/run_*.py`, `scan_*.py` | The campaigns: the runs, then the figures |
+| `README.md` | This file: what everything is, how to run it, and the measured results behind the settings |
+| `parameterfile.lua` | SimulationCode's parameter file, with this project's old values and the reasons for each change as comments. Every run starts from it, with `PROJECT` from `core/runs.py` on top |
+| `production.py` | The production runs (design, runs on several nodes, extension, status, the extreme-corner check) |
+| `core/` | The shared code: `runs.py` (simulations, CLASS input, scans, a job queue for several nodes), `design.py` (linear growth, priors, Latin hypercubes, design files), `emulator.py` (Gaussian-process and neural-network emulators, their errors), `spectra.py` (loading and combining spectra), `plots.py` (the 15-spectra figures, the figure style) |
+| `studies/` | The tests behind each choice, one file per topic, each with its questions, commands and findings in its docstring (table below) |
+| `params/` | Parameter files run by hand (`parameterfile_2048.lua`: the 2048^3 reference; `*_colasolver.lua`: the old COLASolver files), `mu_tables/` (tabulated mu(a) for `gravity_model_mu_parametrization = "table"`), `hostlist.txt` (nodes for multi-node MPI) |
+| `notebooks/` | Control-variate exercises (2D 2LPT demonstration; solutions in `cv_solutions.py`) |
+| `results/<campaign>/` | Every run: parameter file, log, `snapshot_*` spectra; summaries of the analyses. Not in git (the README.md files there are) |
+| `figures/`, `logs/`, `output/` | Generated figures, old logs, the default output folder of `parameterfile.lua`. Not in git |
 
-Every run script takes `--dry-run` (only write the parameter files and print the commands) and `--plot-only` (run
-nothing, only make the figures from the finished runs). Finished runs are skipped, so a script can be restarted or
-extended, and `results/<campaign>/current_log.txt` points to the log of the running simulation (`tail -F`).
+Every command runs from this folder. Every script that runs simulations skips finished runs, so it can be restarted
+or extended, takes `--dry-run` (write the parameter files and print the commands only) and, for scans, `--plot-only`
+(only the figures, from the finished runs); `results/<campaign>/current_log.txt` points to the log of the running
+simulation (`tail -F`).
 
-One run from the command line (lists as Python lists, `true`/`false` or `True`/`False`):
+## The production runs
 
 ```
-python3 scripts/runs.py tests/mesh1024 pofk_nmesh=1024 cosmology_h=0.7
+python3 production.py production 128            # on each node; the first writes the design and the CLASS inputs
+python3 production.py production --status       # finished runs; claimed but unfinished ones (failed or orphaned)
+python3 production.py production --extend 2     # later: 128 -> 256 cosmologies (the first 128 and their runs stay)
+python3 production.py corners                   # the extreme corners of the prior (results/extremes_R1)
 ```
 
-Plots of any runs from the command line (a run folder or a quoted glob pattern per line, averaged):
+- Design: an optimised Latin hypercube in 9 parameters, each uniform: Omega_cold [0.23, 0.40], Omega_b [0.04, 0.06],
+  h [0.6, 0.8], n_s [0.92, 1.01], sigma8 [0.73, 0.90] (BACCO), w0 [-1.3, -0.4], wa [-1.9, 0.25] (DESI DR2 + CMB + SNe
+  3 sigma, trimmed to the EuclidEmulator2 / Mira-Titan boxes), and mu = 1 + A a^n with n [1, 4], A [-0.5, 0.5]; one mu
+  model per cosmology; M_nu = 0; A_s solved (CLASS) for sigma8 of the linear CDM + baryon P(k) at z = 0 in GR.
+- Each run: 1024^3 particles on a 2048^3 force grid in 1024 Mpc/h, 30 COLA steps, single precision, 64 MPI tasks, the
+  same initial conditions for GR and mu (seed 1001, fixed amplitude), bias spectra on 512^3 with R = 1 Mpc/h smoothing
+  and the cut at the Nyquist frequency, the Zel'dovich control variate, 10 outputs z = 1.5-0. About 52 min and 320 GB
+  per run, 6.8 MB of output; 256 cosmologies x 2 runs take ~4.6 days on 4 nodes.
+- A node waits while another user is active on it; a failed run keeps its `.claim` (delete it to rerun); progress in
+  `results/production/progress.txt`. The binary is `NBODY` in `core/runs.py` (the build with the fix of the LPT
+  predictions under MPI).
+- Why these choices: the studies below (prior and N: `studies/emulator_lowres.py`, `studies/emulator_halofit.py`;
+  which parameters to vary: `studies/fixing.py`; redshifts: `studies/redshifts.py`; resolution, steps, smoothing,
+  control variate: the measured results below).
+
+## Running anything else
+
+One run, any parameters of `parameterfile.lua` changed (lists as Python lists, `True`/`False`):
 
 ```
-python3 scripts/plot_page.py ensemble/all_spectra.pdf 'results/ensemble_100seeds/*'
-python3 scripts/plot_single.py ensemble 'results/ensemble_100seeds/*'
-python3 scripts/plot_page.py scans/mesh.pdf results/scans/planck/fiducial_GR_seed1001_normal 'results/scans/planck_mesh/*' --ratio
+python3 core/runs.py tests/quick simulation_boxsize=256.0 particle_Npart_1D=128 force_nmesh=128 pofk_nmesh=128 "timestep_nsteps=[10]" ntasks=8
 ```
 
-## Quick start: scanning parameters
+(3 s on 8 cores.) Figures of any runs, a line per group of run folders (a glob pattern is averaged):
 
-A scan is a small Python file: `scan()` does the runs, `scan_figures()` makes the figures, and `save_pages()` and
-`save_single()` write them. `scripts/scan_cosmology.py` changes Omega_m and A_s one at a time by -50%, -10%, +10% and
-+50% around the fiducial cosmology of `parameterfile.lua`, with two seeds and both phases:
+```
+python3 core/plots.py ensemble/all_spectra.pdf 'results/ensemble_100seeds/*'            # 15 spectra per page
+python3 core/plots.py ensemble 'results/ensemble_100seeds/*' --single                   # one file per spectrum
+python3 core/plots.py scans/mesh.pdf results/scans/planck/fiducial_GR_seed1001_normal 'results/scans/planck_mesh/*' --ratio
+```
+
+A scan is a few lines of Python (see `studies/scans.py` for many examples):
 
 ```python
-FRACTIONS = [-0.5, -0.1, 0.1, 0.5]
-Omega_b = fiducial("cosmology_Omegab")
-Omega_m = fiducial("cosmology_OmegaCDM") + Omega_b
-
-cosmology = scan("cosmology", seeds=[1001, 1002], one_at_a_time={
-    "cosmology_OmegaCDM": [round(Omega_m * (1 + fraction) - Omega_b, 6) for fraction in FRACTIONS],
-    "cosmology_As": around_fiducial("cosmology_As", FRACTIONS),
-})
-figures = scan_figures(cosmology)
-save_pages(figures, "scans/cosmology.pdf")
-save_single(figures, "scans/cosmology")
+planck = scan("planck", fixed={**PLANCK, "hybridbias_smoothing_scale": 1.0}, gravity=["F5"], seeds=[1001],
+              one_at_a_time={"cosmology_h": [0.6466, 0.6682, 0.679, 0.7006]})
+figures = scan_figures(planck)
+save_pages(figures, "scans/planck.pdf")      # figures/scans/planck.pdf: 15 spectra per page
+save_single(figures, "scans/planck")         # figures/scans/planck/P_ij.pdf: one file per spectrum
 ```
 
-Run it from this folder with `python3 scripts/scan_cosmology.py` (1 fiducial + 4 + 4 cosmologies x 2 seeds x 2 phases
-= 36 runs). For each output redshift, `scans/cosmology.pdf` has a page per parameter (mean over seeds and phases, with a
-1 sigma band), then the same divided by the fiducial run; `scans/cosmology/P_ij.pdf` has all of them in one figure.
+- `one_at_a_time={parameter: [values]}` changes one parameter at a time (plus one fiducial run); `vary={...}` runs every
+  combination; `fixed={...}` applies to all runs; `gravity=["F5"]` also runs every point in f(R) (or mu models) and
+  adds the boosts; `seeds`, `phases=["normal"]`, `ntasks`.
+- Runs go to `results/scans/<name>/<values>[_<gravity>]_seed<seed>_<phase>/` (`<values>`: the parameters that differ
+  from the fiducial, or `fiducial`). Folder names hold only the varied parameters, so use a new scan name when
+  changing `fixed`.
+- Changing `cosmology_*` parameters computes a new linear P(k) with CLASS (`write_input_power` in `core/runs.py`; the
+  executable `CLASS` there, or the environment variable). Each Lua parameter sets one CLASS parameter (`LUA_TO_CLASS`);
+  `cosmology_model = "w0waCDM"` uses the CLASS fluid (PPF, so w may cross -1); massless neutrinos give `N_ur =
+  Neffective`. CLASS computes P(k) at `ic_input_redshift` (0) and FML scales it back to `ic_initial_redshift` with its
+  own growth factor, so the runs reproduce the CLASS P(k) at z = 0. `write_input_power_sigma8` sets A_s for a sigma8.
 
-- `one_at_a_time={parameter: [values]}` changes one parameter at a time, the others staying fiducial, plus one
-  fiducial run. The fiducial values come from `fixed`, or else from `parameterfile.lua`: `scripts/scan_planck.py`
-  centres on Planck 2018 and steps Omega_m, H_0, A_s, w0 and wa by -5, -1, +1 and +5 sigma. Add parameters as lines,
-  e.g. `"cosmology_ns": around_fiducial("cosmology_ns", [-0.05, 0.05])`.
-- `vary={parameter: [values]}` instead runs every combination, e.g. `vary={"force_nmesh": [512, 1024], "particle_Npart_1D": [512, 1024]}`.
-- `fixed={parameter: value}` for all runs, e.g. `fixed={"simulation_boxsize": 2048, "output_redshifts": [1.0, 0.0]}`.
-- `seeds` (default: the one in `parameterfile.lua`), `phases=["normal"]` to skip the reversed phases, `ntasks` (default 64).
-- Everything else comes from `PROJECT` in `scripts/runs.py` (1024 Mpc/h, 1024^3 particles and force mesh, 30 time
-  steps, the bias spectra) and `parameterfile.lua` (ICs at z = 20, output at z = 0, GR, ...). Change the project
-  defaults in `PROJECT`, or per scan with `fixed`.
-- `gravity=["F5"]` (or `["F4", "F5", "F6"]`) also runs every point in these f(R) models and in GR, all from the same
-  initial conditions (`ic_use_gravity_model_GR = true`), and adds the boosts f(R)/GR to the figures. Without it, scans
-  run the gravity model of `parameterfile.lua` (GR).
-- Long scans: `nohup python3 scripts/scan_cosmology.py > scan_cosmology.log 2>&1 &`, or in tmux.
-
-Runs go to `results/scans/<name>/<values>[_<gravity>]_seed<seed>_<phase>/`, where `<values>` are the parameters that
-differ from the fiducial, without the `cosmology_` prefix (e.g. `w0-0.6_F5_seed1001_normal`), or `fiducial`. Run folder
-names hold only the varied parameters, so use a new scan name when changing `fixed`. Changing `cosmology_*` parameters
-also changes the initial power spectrum, so a new linear P(k) is computed for each cosmology by running CLASS
-(`write_input_power` in `scripts/runs.py`; set the executable there or with the environment variable `CLASS`). Each Lua
-parameter sets one CLASS parameter
-(`LUA_TO_CLASS`: `cosmology_h` -> `h`, `cosmology_Omegab` -> `Omega_b`, ...), and `cosmology_Neffective` and
-`cosmology_OmegaMNu` give SimulationCode's neutrinos (3 species sharing the mass; `N_ur = Neffective` if massless;
-massive neutrinos need `ic_type_of_input = "class"` or `"internal"`, not this P(k)). It is saved, with its CLASS input file, in
-`results/scans/<name>/input/` (for a single `run()`, in `results/<folder>/input_power.txt`); for the fiducial cosmology it matches `../SimulationCode/input/example_power_spectrum_cb_z0.000.txt`
-to 0.2%. `cosmology_model = "LCDM"` and `"w0waCDM"` are set up (for w0waCDM, `cosmology_w0` -> `w0_fld`,
-`cosmology_wa` -> `wa_fld`, with `Omega_Lambda = 0`), e.g.
-`scan("w0", vary={"cosmology_w0": [-1.0, -0.9]}, fixed={"cosmology_model": "w0waCDM", "cosmology_wa": 0.0})`.
-Parameters you don't vary keep their `parameterfile.lua` values.
-- Redshift: CLASS computes P(k) at `ic_input_redshift` (0), and FML scales it back to `ic_initial_redshift` with its own
-  growth factor, so the runs reproduce the CLASS P(k) at z = 0. To use CLASS at the initial redshift instead, add
-  `fixed={"ic_input_redshift": 20.0}` (equal to `ic_initial_redshift`).
-- k range: the table goes from about 1e-5 h/Mpc to at least 100 h/Mpc, and further when a run's IC grid needs it
-  (sqrt(3) times the Nyquist frequency pi particle_Npart_1D / simulation_boxsize); FML holds P(k) constant beyond it.
-- Amplitude: set by `cosmology_As`. To fix sigma_8 instead, add `fixed={"ic_sigma8_normalization": True, "ic_sigma8": 0.81}`.
+What applies where:
+- Every run is a copy of `parameterfile.lua` with `PROJECT` (core/runs.py) and the run's own parameters replaced (by
+  name, also on indented lines). An edit to the base file applies to every new run that doesn't set the parameter
+  itself; a misspelt name stops the run with an error.
+- Finished runs are skipped and folder names hold only the varied parameters: after changing the base file or
+  `PROJECT`, use a new campaign name, or a campaign ends up with mixed settings.
+- Changing the cosmology only in the base file does not recompute the input P(k): set `cosmology_*` in the run or scan.
+- A run that overfills a particle buffer ("exceeds allocated particle capacity") is rerun once with
+  `particle_allocation_factor = 1.5`.
 
 ## Code
 
@@ -106,7 +105,8 @@ The spectra are computed by `FML/SimulationCode` (upstream `FMLDevelop`), with t
 (`../ComputePowerSpectra/HybridBiasSpectra.h`). The weights are built at each output from the initial field at the
 particles' lattice positions, scaled per mode with D(k, a_out) / D(k, a_ini), and deposited at the Eulerian positions.
 `snapshot_*/hybridbias_z<z>.txt` has the columns k, number of modes, the 15 P_ij (in the order of `PAIRS` in
-`spectra.py`) and the linear P_cb(k); the Poisson shot noise of each is in the header. Optional, in the same folder:
+`core/spectra.py`: 0 = matter, 1 = delta_L, 2 = delta_L^2, 3 = s^2, 4 = nabla^2 delta_L) and the linear P_cb(k); the
+Poisson shot noise of each is in the header. Optional, in the same folder:
 
 | Parameter | File | What it is |
 |---|---|---|
@@ -115,34 +115,26 @@ particles' lattice positions, scaled per mode with D(k, a_out) / D(k, a_ini), an
 | `hybridbias_zeldovich_field` | `hybridbias_zeldovichfield_z<z>.txt` | The Zel'dovich field of the same initial conditions |
 | both of the first and third | `hybridbias_cv_z<z>.txt` | Control variate P - beta(k) (P_zeldovichfield - P_zeldovich) (Kokron et al. 2022), with beta(k) as an extra column |
 
-The predictions and the control variate need `hybridbias_kcut_over_nyquist > 0` (a spherical cut of the linear field;
-1.0 is the SimulationCode default, `parameterfile.lua` has 0.0 as COLASolver). The predictions take about a minute per
-output and are the same for every seed of a cosmology, so compute them in one run per cosmology.
-`hybridbias_zeldovich_field_only = true` adds the Zel'dovich field to an existing run without time stepping.
+The predictions and the control variate need `hybridbias_kcut_over_nyquist > 0` (a spherical cut of the linear field).
+`hybridbias_zeldovich_field_only = true` adds the Zel'dovich field to an existing run without time stepping. Build the
+solver with CMake (see "What fits in 500 GB" for the single-precision build); `nbody --parameters` lists every
+parameter.
 
-Build the solver in `../SimulationCode` with `make -j16` (the library paths are in `../Makefile.local`). The scripts here
-run `../SimulationCode/nbody`; `./nbody --parameters` lists every parameter.
+## The studies
 
-## Runs made with COLASolver (before November 2026)
+Each file answers a set of questions; its docstring lists them with dates, every command (and the old script it
+replaces), what it writes, and the findings. Run `python3 studies/<file>.py <command>`.
 
-`parameterfile.lua` is SimulationCode's own parameter file, with the old COLASolver values of this project and the
-reasons for the changes as comments (the old file is `params/parameterfile_colasolver.lua`). The project's settings for
-every run (box, particles, force grid, steps, the bias spectra) are in `PROJECT` at the top of `scripts/runs.py`, with
-the values of the old runs, so new runs reproduce them; a run's own parameters override `PROJECT`. The lattice offset
-and gradient kernel are the SimulationCode defaults, which make no difference when `force_nmesh = particle_Npart_1D`.
-The scripts read the old runs (15 `pofk_ij.txt` files) as before and count them as finished, so finished scans are not
-rerun. Same seed, 128^3 particles, 10 steps, the two codes side by side:
-
-| Runs | Matter P(k) | The 15 spectra |
+| File | Questions | Main findings |
 |---|---|---|
-| `force_nmesh = particle_Npart_1D` (most runs) | 2e-4 | 1e-3 (nabla^2 delta_L; the rest ~1e-4) |
-| `force_nmesh = 2 particle_Npart_1D` | 2e-3 | 1.5e-2 (nabla^2 delta_L) |
+| `scans.py` | Sep-Oct 2026, COLASolver: noise and convergence of the 15 spectra (force grid, particles, steps, box), f(R)/GR boosts, the Planck scan, smoothing of the operators | Resolution and smoothing settings (measured results below) |
+| `mu_models.py` | Nov 2026: which mu(a) = 1 + A a^n are allowed (equivalent DESI mu0), convergence of the mu runs, theory (Zel'dovich, one-loop) vs simulation, stitching theory below the box, pre-production tests on euclid25 | Prior n in [1, 4], \|A\| <= 0.5; 30 steps; R = 1 Mpc/h; control variate unbiased |
+| `fixing.py` | 2026-11-17 to 25: how much does the cosmology change D, and which parameters can stay at Planck (mu_cosmology test, fixing tests, random-value tests) | Vary all 9: h must vary (up to 0.7% of the matter boost), n_s and Omega_b are small but fixing them would set an error floor |
+| `emulator_halofit.py` | 2026-11-18 to 24: how the emulator error falls with N, on a halofit stand-in for D (prior v0, v1 with 9/7/6 dimensions, the rectangular (n, A) prior) | Extending a Latin hypercube is as good as a fresh one; fixing parameters gains little; halofit underestimates the nonlinear mu effect at k > 0.2 |
+| `emulator_lowres.py` | 2026-11-18 to 25: the same on real low-resolution simulations (256^3 in 512 Mpc/h): GP and neural networks, priors v0/v1/R1, 1 or 3 mu per cosmology, 4 redshifts | R1 (the production prior) beats v1 from N = 256; the physics-inspired network (growth baseline + residual MLP) at N = 256 matches the GP at N = 1024 |
+| `redshifts.py` | Ten outputs per run (cost, effect on the spectra); which 10 redshifts interpolate best | ~5 min per output; 10 nodes linear in a interpolate the boost 3-4x better than linear in z (95%: 0.12 vs 0.40% of P) |
 
-(differences relative to sqrt(P_ii P_jj), k < 0.5 h/Mpc). With a force grid finer than the particle grid the old setup
-(particles on the grid nodes, continuous gradient) is itself inaccurate (about +10% at k = 0.2 h/Mpc for 2x, see
-`../SimulationCode/README.md`), and SimulationCode's fix of the Nyquist mode of the gradient changes it; such runs can't
-be reproduced exactly. Rerun them under a new scan name rather than mixing old and new runs (add
-`ic_lattice_offset = "none"`, `force_gradient_kernel = "continuous"` to a run to get as close as possible to the old ones).
+## Measured results behind the settings
 
 ### Force grid and particle number at the production spacing
 
@@ -217,9 +209,9 @@ before), none of them used swap. Time per step from the 2 steps (rough), the 30-
 
 - Every model fits with 1024^3 particles on a 2048^3 force grid in single precision, and GR / mu(a) also in double
   precision. Single precision changes the 15 spectra by < 6e-5 (k < 0.1 h/Mpc) and ~1e-6 above (same seed, 2048^3) and
-  is faster. The single-precision build is `../SimulationCode/nbody_float` (CMake, FFTW in float from
-  /mn/stornext/u3/hansw/local, without FFTW threads); run it with the scripts as `NBODY=../SimulationCode/nbody_float
-  python3 scripts/...`. Rebuild it with
+  is faster. The production binary is the single-precision build `../build_zpar2_float/nbody` (CMake, FFTW in float from
+  /mn/stornext/u3/hansw/local, without FFTW threads; the default `NBODY` of core/runs.py; another build with
+  `NBODY=<path> python3 ...`). Rebuild it with
   `cmake -S ../SimulationCode -B <dir> -DCMAKE_BUILD_TYPE=Release -DFML_FFTW_PRECISION=float -DFML_USE_FFTW_THREADS=OFF
   -DFML_BUILD_TESTS=OFF -DFFTW_ROOT=/mn/stornext/u3/hansw/local -DCMAKE_PREFIX_PATH="/mn/stornext/u3/hansw/local;$HOME/local"
   -DCMAKE_CXX_COMPILER=mpicxx && cmake --build <dir> -j16`.
@@ -335,39 +327,30 @@ lensing observables built from the spectra, e.g. P_g kappa ~ Sigma(a) P_1a in th
 
 Other changes that move numbers:
 - f(R) on a w0waCDM background: the background curvature R(a) now comes from that background (COLASolver used LCDM's),
-  so the F5 boosts at the w0, wa points of `scan_planck.py` change. GR runs and LCDM backgrounds are unaffected.
+  so the F5 boosts at the w0, wa points of the Planck scan (`studies/scans.py`) change. GR runs and LCDM backgrounds are unaffected.
 - `hybridbias_kcut_over_nyquist > 0` (needed for the predictions and the control variate) changes the spectra, mainly
   the nabla^2 delta_L ones, compared with the old runs, which had no cut.
 - `gravity_model = "Geff"` is now `"mu"` (`gravity_model_mu_parametrization = "DE"`, `"BZ"` or `"table"`).
 
-## Campaigns
 
-| Script | Runs | Figures |
+## Runs made with COLASolver (before November 2026)
+
+`parameterfile.lua` is SimulationCode's own parameter file, with the old COLASolver values of this project and the
+reasons for the changes as comments (the old file is `params/parameterfile_colasolver.lua`). The project's settings for
+every run (box, particles, force grid, steps, the bias spectra) are in `PROJECT` at the top of `core/runs.py`, with
+the values of the old runs, so new runs reproduce them; a run's own parameters override `PROJECT`. The lattice offset
+and gradient kernel are the SimulationCode defaults, which make no difference when `force_nmesh = particle_Npart_1D`.
+The scripts read the old runs (15 `pofk_ij.txt` files) as before and count them as finished, so finished scans are not
+rerun. Same seed, 128^3 particles, 10 steps, the two codes side by side:
+
+| Runs | Matter P(k) | The 15 spectra |
 |---|---|---|
-| `run_convergence.py` | force mesh x particles x time steps in 1024 Mpc/h, 10 seeds each | `convergence/`: spectra and ratios to the best setup |
-| `run_ensemble_100.py` | 100 seeds at 512^3, 10 steps | `ensemble/`: mean and scatter |
-| `run_gr_vs_fofr.py` | GR vs f(R) at four resolutions, one seed as a phase-reversed pair | `fofr_boost/all_boost_gr_vs_fofr.pdf`, `fofr_boost/gr_vs_fofr/` |
-| `run_weekend.py` | GR vs F4/F5/F6 at z = 2, 1, 0.5, 0: 10 seeds in 1024 Mpc/h plus 2048/512 Mpc/h, and 20/30/40 steps | `fofr_boost/all_boost_weekend.pdf`, `fofr_boost/weekend/` |
-| `run_resolution_scan.py` | force mesh x box x particles, each in {256, 512, 1024} | `resolution_scan/` |
-| `scan_cosmology.py`, `scan_planck.py` | the scans above | `scans/<name>.pdf`, `scans/<name>/` |
-| `scan_planck_mesh.py` | the Planck fiducial with `pofk_nmesh = 1024` | `scans/planck_mesh.pdf` |
-| `plot_fixes.py` | (no runs) the -k^2 rule for nabla^2 delta_L, smoothed boosts and normalised differences | `scans/planck_fixes.pdf`, `scans/planck_fixes/` |
+| `force_nmesh = particle_Npart_1D` (most runs) | 2e-4 | 1e-3 (nabla^2 delta_L; the rest ~1e-4) |
+| `force_nmesh = 2 particle_Npart_1D` | 2e-3 | 1.5e-2 (nabla^2 delta_L) |
 
-The 2048^3 reference is run by hand from this folder:
-`mpirun -np <N> ../SimulationCode/nbody params/parameterfile_2048.lua` (writes to `results/reference_2048/`).
+(differences relative to sqrt(P_ii P_jj), k < 0.5 h/Mpc). With a force grid finer than the particle grid the old setup
+(particles on the grid nodes, continuous gradient) is itself inaccurate (about +10% at k = 0.2 h/Mpc for 2x, see
+`../SimulationCode/README.md`), and SimulationCode's fix of the Nyquist mode of the gradient changes it; such runs can't
+be reproduced exactly. Rerun them under a new scan name rather than mixing old and new runs (add
+`ic_lattice_offset = "none"`, `force_gradient_kernel = "continuous"` to a run to get as close as possible to the old ones).
 
-## Folder layout (HybridBias/)
-
-| Folder | Contents | In git |
-|---|---|---|
-| `parameterfile.lua` | SimulationCode's parameter file, with the old values and the changes as comments; every run starts from it, with `PROJECT` from `scripts/runs.py` on top | yes |
-| `params/` | `parameterfile_2048.lua`: 2048^3 reference run; `*_colasolver.lua`: the old COLASolver files | yes |
-| `scripts/` | Run and plot scripts, see above | yes |
-| `results/<campaign>/<run>/` | Parameter file, log and `snapshot_*` output of each run | READMEs only |
-| `figures/` | Generated plots | no |
-| `output/` | Default output folder of `parameterfile.lua` | no |
-| `hostlist.txt` | Nodes for MPI runs | yes |
-
-Older results (`convergence_runs_v1`, `convergence_runs_v2_fixedseeds`, `ensemble_100seeds`) have only the spectra
-of each run, and parameter files saved with older results have `COLASolver/` or `LagrangianBias/` paths; they are a
-record of the settings, not meant to be rerun as they are. Older figure sets are kept under `figures/` with the date they were made.

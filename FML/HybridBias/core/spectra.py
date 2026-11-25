@@ -1,4 +1,4 @@
-"""Load the 15 spectra of runs and combine them into figures for plot_page.py and plot_single.py.
+"""Load the 15 spectra of runs and combine them into figures for plots.py.
 
 A run folder has snapshot_*_z<redshift>/hybridbias_z<redshift>.txt (SimulationCode: k, number of modes, then the 15
 spectra), or for runs made with COLASolver one file pofk_ij.txt per spectrum. The 15 spectra P_ij(k), i <= j, are of
@@ -12,7 +12,7 @@ A figure is a dict with
     "names", "fiducial" (the fiducial values, so labels only show what differs from them)
     "extra": curves drawn on every page, e.g. a reference
     "kind": "spectra", "relative" or "boost" for the figures of scan_figures()
-    "ratio", "kmin", "kmax", "line", "ylabel", "ylim", "band": options of plot_page() and plot_single()
+    "ratio", "kmin", "kmax", "line", "ylabel", "ylim", "band": options of plots.plot_page() and plots.plot_single()
 """
 import functools
 import glob
@@ -175,7 +175,7 @@ def label(values, names, fiducial=None):
 
 
 def group_figures(groups, zs=(0.0,), ratio=False):
-    """Figures for the command lines of plot_page.py and plot_single.py: a curve per group of run folders (a glob
+    """Figures for the command line of plots.py: a curve per group of run folders (a glob
     pattern relative to the HybridBias folder), the mean of its runs, for each redshift; with ratio, each divided
     by the first group."""
     figures = []

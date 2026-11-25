@@ -1,11 +1,12 @@
 """Run FML/SimulationCode with parameterfile.lua, changing any of its parameters.
 
 From the command line, one run in results/<folder>/ (lists as Python lists, true/false as True/False):
-    python3 scripts/runs.py tests/mesh1024 pofk_nmesh=1024 cosmology_h=0.7 [ntasks=64] [--dry-run]
+    python3 core/runs.py tests/mesh1024 pofk_nmesh=1024 cosmology_h=0.7 [ntasks=64] [--dry-run]
 
-From a run script:
+From a script:
     run("tests/mesh1024", pofk_nmesh=1024)     # one run, returns its folder
     planck = scan("planck", fixed={...}, one_at_a_time={...}, gravity=["F5"], seeds=[1001])
+    work(jobs, "results/x/progress.txt")      # a list of runs shared by every node that runs the same command
 
 Finished runs are skipped, so a script can be restarted or extended. Options for every script:
     --dry-run     only write the parameter files and print the commands, no figures
@@ -14,6 +15,8 @@ Changing cosmology_* parameters also computes the input P(k) with CLASS (write_i
 Runs made with COLASolver before the switch (15 pofk_ij.txt files) count as finished and are read as before.
 """
 import ast
+import datetime
+import glob
 import itertools
 import os
 import re
@@ -21,17 +24,19 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # The HybridBias folder
-# The solver; another build (e.g. single precision) with the environment variable NBODY
-NBODY = os.environ.get("NBODY", os.path.join(os.path.dirname(ROOT), "SimulationCode", "nbody"))
+# The solver: the single-precision build with the fix of the LPT predictions under MPI (one q-grid for all tasks,
+# results/zpar_check/pipeline/REPORT.txt; older builds have P_11 of the Zel'dovich prediction, and so the control
+# variate, wrong by percents with 64 tasks). Another build with the environment variable NBODY
+NBODY = os.environ.get("NBODY", os.path.join(os.path.dirname(ROOT), "build_zpar2_float", "nbody"))
 BASE_PARAMETER_FILE = os.path.join(ROOT, "parameterfile.lua")  # SimulationCode's own, with notes on the changes
 # The settings of this project for every run, on top of BASE_PARAMETER_FILE (whose values are the SimulationCode
-# defaults); a run's own parameters override these. The values are those of the COLASolver runs before November 2026
+# defaults); a run's own parameters override these
 PROJECT = {
     "simulation_boxsize": 1024.0,
     "particle_Npart_1D": 1024,
@@ -51,6 +56,17 @@ PROJECT = {
 }
 # Production settings since 2026-11-18. Runs made before then are finished and skipped, so the old defaults above only
 # matter for re-running an old script from scratch: give it the old values explicitly.
+# The low-resolution setup of the emulator tests (studies/emulator.py): 8x fewer particles, 1/8 of the volume
+LOWRES = dict(simulation_boxsize=512.0, particle_Npart_1D=256, force_nmesh=512, pofk_nmesh=256, hybridbias_nmesh=256)
+
+# Planck 2018 VI (arXiv:1807.06209), Table 2, TT,TE,EE+lowE+lensing: Omega_m = 0.3153, H_0 = 67.36,
+# ln(10^10 A_s) = 3.044, Omega_b h^2 = 0.02237, n_s = 0.9649; w0waCDM at (-1, 0) is LCDM. Massless neutrinos as in
+# parameterfile.lua, so Omega_m = Omega_cdm + Omega_b. sigma8 (linear CDM + baryons, z = 0) of this cosmology: 0.8111
+_h, _Om, _Ob = 0.6736, 0.3153, round(0.02237 / 0.6736**2, 6)
+PLANCK = {"cosmology_model": "w0waCDM", "cosmology_w0": -1.0, "cosmology_wa": 0.0, "cosmology_h": _h,
+          "cosmology_Omegab": _Ob, "cosmology_OmegaCDM": round(_Om - _Ob, 6),
+          "cosmology_As": float(f"{np.exp(3.044) * 1e-10:.6g}"), "cosmology_ns": 0.9649}
+
 DRY_RUN, PLOT_ONLY = "--dry-run" in sys.argv, "--plot-only" in sys.argv
 counts = {"run": 0, "already finished": 0, "failed": 0}
 
@@ -88,6 +104,7 @@ def lua(value):
     return str(value)
 
 
+# ---------------------------------------------------------------------------------------------- the input P(k): CLASS
 # The CLASS executable (https://github.com/lesgourg/class_public), or set the environment variable CLASS
 CLASS = os.environ.get("CLASS", "/mn/stornext/u3/jonasbbe/pc/Dokumenter/simsilun_backreaction/class_public/class")
 
@@ -103,7 +120,8 @@ LUA_TO_CLASS = {
     "cosmology_kpivot_mpc": "k_pivot",
     "ic_input_redshift": "z_pk",
 }
-# The same for cosmology_model = "w0waCDM", where a fluid with w(a) = w0 + wa (1 - a) replaces the cosmological constant
+# The same for cosmology_model = "w0waCDM", where a fluid with w(a) = w0 + wa (1 - a) replaces the cosmological
+# constant (CLASS treats its perturbations with the PPF approximation, so w may cross -1)
 LUA_TO_CLASS_W0WA = {**LUA_TO_CLASS, "cosmology_w0": "w0_fld", "cosmology_wa": "wa_fld"}
 
 
@@ -163,20 +181,41 @@ def write_input_power(parameters, path):
     print(f"Computed the input P(k) with CLASS: {path}")
 
 
-def is_finished(folder):
-    """The spectra at z = 0 exist: hybridbias_z0.000.txt (SimulationCode), or pofk_44.txt (runs made with COLASolver,
-    which wrote one file per spectrum)."""
-    snapshot = os.path.join(folder, "snapshot_TestSim_z0.000")
-    return any(os.path.exists(os.path.join(snapshot, f)) for f in ("hybridbias_z0.000.txt", "pofk_44.txt"))
+def sigma8_of_file(path):
+    """sigma8 of a linear P(k) file (k in h/Mpc, P in (Mpc/h)^3): the rms in spheres of 8 Mpc/h."""
+    k, P = np.loadtxt(path, unpack=True)
+    x = 8.0 * k
+    W = 3.0 * (np.sin(x) - x * np.cos(x)) / x**3
+    return float(np.sqrt(np.trapz(k**3 * P * W**2 / (2.0 * np.pi**2), np.log(k))))
+
+
+def write_input_power_sigma8(parameters, sigma8, path):
+    """As write_input_power, with A_s set so that the spectrum at z = 0 has this sigma8 (linear P scales with A_s: one
+    trial spectrum at Planck's A_s, then the final one). Returns A_s (6 digits)."""
+    trial = path.removesuffix(".txt") + "_trial.txt"
+    write_input_power({**parameters, "cosmology_As": PLANCK["cosmology_As"]}, trial)
+    A_s = float(f"{PLANCK['cosmology_As'] * (sigma8 / sigma8_of_file(trial)) ** 2:.6g}")
+    for f in (trial, trial.removesuffix(".txt") + "_class.ini"):
+        os.remove(f)
+    write_input_power({**parameters, "cosmology_As": A_s}, path)
+    return A_s
+
+
+# ---------------------------------------------------------------------------------------------- one run
+def is_finished(folder, redshifts=(0.0,), table="hybridbias"):
+    """Every output written: snapshot_*_z<z>/<table>_z<z>.txt for each redshift (table "hybridbias_cv" for the spectra
+    with the control variate, written last), or pofk_44.txt for runs made with COLASolver (one file per spectrum)."""
+    return all(any(os.path.exists(os.path.join(snapshot, f)) for snapshot in glob.glob(f"{folder}/snapshot_*_z{z:.3f}")
+                   for f in (f"{table}_z{z:.3f}.txt", "pofk_44.txt")) for z in redshifts)
 
 
 def run(name, ntasks=64, **parameters):
     """Run parameterfile.lua with PROJECT and these parameters changed in results/<name>/, unless it has finished.
-    Returns the folder."""
+    A run that overfills a particle buffer is run again once with particle_allocation_factor 1.5. Returns the folder."""
     folder = os.path.join(ROOT, "results", name)
     if PLOT_ONLY:
         return folder
-    if is_finished(folder):
+    if is_finished(folder, parameters.get("output_redshifts", [0.0])):
         counts["already finished"] += 1
         return folder
     base = open(BASE_PARAMETER_FILE).read()
@@ -206,7 +245,7 @@ def run(name, ntasks=64, **parameters):
     if DRY_RUN:
         print("DRY_RUN:", " ".join(command))
         return folder
-    print(f"{time.strftime('%F %T')} Running {name} with {ntasks} tasks")
+    print(f"{time.strftime('%F %T')} Running {name} with {ntasks} tasks", flush=True)
     current_log = os.path.join(os.path.dirname(folder), "current_log.txt")  # Follow with tail -F
     try:  # Several nodes may run in the same parent folder at once
         if os.path.lexists(current_log):
@@ -219,10 +258,14 @@ def run(name, ntasks=64, **parameters):
     start = time.time()
     with open(os.path.join(folder, "log.txt"), "w") as log:  # Input paths in the parameter file are relative to ROOT
         subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT, env=env)
-    if is_finished(folder):
-        print(f"{time.strftime('%F %T')} Finished {name} in {(time.time() - start) / 60:.0f} min")
+    if is_finished(folder, parameters.get("output_redshifts", [0.0])):
+        print(f"{time.strftime('%F %T')} Finished {name} in {(time.time() - start) / 60:.0f} min", flush=True)
+    elif "exceeds allocated particle capacity" in open(os.path.join(folder, "log.txt")).read() \
+            and parameters.get("particle_allocation_factor", 0) < 1.5:
+        print(f"{time.strftime('%F %T')} {name} overfilled a particle buffer: again with allocation factor 1.5")
+        return run(name, ntasks, **{**parameters, "particle_allocation_factor": 1.5})
     else:
-        print(f"{time.strftime('%F %T')} ERROR: {name} failed, see {folder}/log.txt")
+        print(f"{time.strftime('%F %T')} ERROR: {name} failed, see {folder}/log.txt", flush=True)
         counts["failed"] += 1
     return folder
 
@@ -236,13 +279,16 @@ def summary():
 
 
 def gravity_parameters(model):
-    """The parameters of a gravity model: "GR", "F5" for f(R) with fofr0 = 1e-5 (F4: 1e-4, ...),
-    or "mu_<name>" for gravity_model = "mu" with table mu_tables/<name>.txt."""
+    """The parameters of a gravity model: "GR"; "F5" for f(R) with fofr0 = 1e-5 (F4: 1e-4, ...); "mu_<name>" for
+    gravity_model = "mu" with table params/mu_tables/<name>.txt; or (A, n) for mu(a) = 1 + A a^n."""
     if model == "GR":
         return {"gravity_model": "GR"}
+    if isinstance(model, tuple):
+        return {"gravity_model": "mu", "gravity_model_mu_parametrization": "powerlaw",
+                "gravity_model_mu_powerlaw_params": list(model)}
     if model.startswith("mu_"):
         return {"gravity_model": "mu", "gravity_model_mu_parametrization": "table",
-                "gravity_model_mu_filename": f"mu_tables/{model[3:]}.txt"}
+                "gravity_model_mu_filename": f"params/mu_tables/{model[3:]}.txt"}
     return {"gravity_model": "f(R)", "gravity_model_fofr_fofr0": 10.0 ** -int(model[1:])}
 
 
@@ -258,6 +304,90 @@ def steps_per_interval(nsteps, redshifts):
     return steps
 
 
+# ---------------------------------------------------------------------------------------------- many runs on many nodes
+def claim(folder):
+    """True for the one process, on any node, that creates <folder>/.claim: this is how nodes share a list of jobs.
+    A failed or interrupted job keeps its .claim (delete it to run the job again)."""
+    os.makedirs(folder, exist_ok=True)
+    try:
+        os.close(os.open(os.path.join(folder, ".claim"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+
+def other_users():
+    """Users other than us and system accounts with a process using > 10% CPU or > 2 GB on this node."""
+    lines = subprocess.run(["ps", "-eo", "user:32,pcpu,rss"], capture_output=True, text=True).stdout.splitlines()[1:]
+    system = ("root", "dbus", "polkitd", "chrony", "rpc", "nslcd", "munge", "slurm", "nobody", "postfix", "libstor")
+    return sorted({user for user, cpu, rss in map(str.split, lines)
+                   if user != os.environ.get("USER") and not user.startswith(system)
+                   and (float(cpu) > 10 or int(rss) > 2_000_000)})
+
+
+def deadline(hhmm):
+    """The next time it is HH:MM, as a Unix time (for work(..., deadline=...))."""
+    now = datetime.datetime.now()
+    d = now.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:]), second=0, microsecond=0)
+    return (d if d > now else d + datetime.timedelta(days=1)).timestamp()
+
+
+def work(jobs, progress, workers=1, until=None, stop_file=None, keep=None, table="hybridbias_cv"):
+    """Run the jobs [(name, ntasks, parameters)] in order, skipping those that have finished (all output_redshifts
+    with the control variate) or that another node has claimed, so every node can run the same command. Waits while
+    another user is active on the node. Stops taking jobs after the Unix time `until` or once stop_file exists (a disk
+    guard). workers > 1 runs that many jobs at once on the node (small runs). keep: after a run has finished, delete
+    its files that do not start with one of these prefixes (e.g. the regenerable tables of the low-res runs).
+    Each job is logged to progress: time, name, seconds, ok/FAILED, node. table: the file that marks a finished
+    output ("hybridbias" for runs without the control variate)."""
+    if workers > 1:  # several runs share the node: no pinning, the threads split between them
+        os.environ["I_MPI_PIN"] = "off"
+        os.environ["OMP_NUM_THREADS"] = str(max(1, (os.cpu_count() or 128) // (workers * jobs[0][1])))
+    queue = iter(jobs)  # shared by the workers (next() on a list iterator is thread safe)
+
+    def worker():
+        for name, ntasks, parameters in queue:
+            folder, redshifts = os.path.join(ROOT, "results", name), parameters.get("output_redshifts", [0.0])
+            stopped = lambda: (until and time.time() > until) or (stop_file and os.path.exists(stop_file))
+            while not stopped() and other_users():
+                time.sleep(60)
+            if stopped():
+                return
+            if is_finished(folder, redshifts, table) or not claim(folder):
+                continue
+            start = time.time()
+            run(name, ntasks, **parameters)
+            ok = is_finished(folder, redshifts, table)
+            if ok and keep:
+                for f in os.listdir(folder):
+                    if os.path.isfile(os.path.join(folder, f)) and not f.startswith((*keep, ".")):
+                        os.remove(os.path.join(folder, f))
+            with open(progress, "a") as f:
+                f.write(f"{time.strftime('%F %T')} {name} {time.time() - start:.0f} s {'ok' if ok else 'FAILED'} "
+                        f"{os.uname().nodename}\n")
+
+    with ThreadPoolExecutor(workers) as pool:
+        for future in [pool.submit(worker) for _ in range(workers)]:
+            future.result()  # raise a worker's exception here instead of losing it
+
+
+def status(jobs, table="hybridbias_cv"):
+    """Print how many of the jobs [(name, ntasks, parameters)] have finished, and list those claimed but not finished
+    (running now, failed, or orphaned by a node that crashed: delete their .claim to run them again)."""
+    done, claimed = 0, []
+    for name, _, parameters in jobs:
+        folder = os.path.join(ROOT, "results", name)
+        if is_finished(folder, parameters.get("output_redshifts", [0.0]), table):
+            done += 1
+        elif os.path.exists(os.path.join(folder, ".claim")):
+            log = os.path.join(folder, "log.txt")
+            age = (time.time() - os.path.getmtime(log)) / 60 if os.path.exists(log) else float("nan")
+            claimed.append(f"  {name}: claimed, log last written {age:.0f} min ago")
+    print(f"{done} of {len(jobs)} finished, {len(claimed)} claimed but not finished"
+          + (" (a log not written for > 30 min means failed or orphaned):" if claimed else ""), *claimed, sep="\n")
+
+
+# ---------------------------------------------------------------------------------------------- scans
 @dataclass
 class Run:
     folder: str
