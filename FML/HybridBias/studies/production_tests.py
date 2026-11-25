@@ -11,6 +11,9 @@
 3. resolution: the first 8 test cosmologies of the low-res R1 set (studies/emulator_lowres.py) at production
    resolution: D at production resolution minus D at low resolution (R1z test: z = 1.5, 0.5, 0), against the low-res
    emulator errors. Do the low-res conclusions carry over, and could low-res runs add training data?
+4. test set (results/production_test): cosmologies drawn at random (uniform, not a hypercube) over the production
+   prior, on the production settings: the independent test set of the production emulator. The first TEST_N here;
+   more later by raising TEST_N (the same random sequence, so the first points stay).
 
     python3 studies/production_tests.py design      (rastaban: designs and CLASS inputs)
     python3 studies/production_tests.py run [HH:MM] (each compute node; no new run after HH:MM, default 07:00)
@@ -35,6 +38,7 @@ BASE = os.path.join(runs.ROOT, "results", "production_tests")
 FOF = {"fof": True, "fof_nmin_per_halo": 20, "fof_linking_length": 0.2}
 VARIANTS = [("s1001", 1001, False), ("s1001r", 1001, True), ("s1002", 1002, False), ("s1003", 1003, False)]
 LOWRES_TEST = os.path.join(runs.ROOT, "results", "lowres_wide", "R1", "test")
+TEST_SET, TEST_N, TEST_SEED = os.path.join(runs.ROOT, "results", "production_test"), 16, 20261126
 
 
 def write_designs():
@@ -46,6 +50,12 @@ def write_designs():
     if not os.path.exists(os.path.join(BASE, "resolution", "design.txt")):
         rows = [(p, x) for c, m, p, x in design.read_design(LOWRES_TEST) if m == "mu0" and c < 8]
         design.write_design(os.path.join(BASE, "resolution"), rows, "resolution: R1 low-res test cosmologies 0-7")
+    u = np.random.default_rng(TEST_SEED).random((TEST_N, 9))
+    done = len({c for c, *_ in design.read_design(TEST_SET)}) if os.path.exists(os.path.join(TEST_SET, "design.txt")) else 0
+    if done < TEST_N:
+        design.write_design(TEST_SET, [(design.parameters(x), x) for x in u[done:]],
+                            f"production test set: uniform random points of the production prior, seed {TEST_SEED}",
+                            first=done)
 
 
 def jobs():
@@ -53,7 +63,7 @@ def jobs():
     for variant, seed, reverse in VARIANTS:
         out += [(n.replace("/c", f"/{variant}/c"), t, {**p, "ic_reverse_phases": reverse})
                 for n, t, p in design.jobs(os.path.join(BASE, "noise"), REDSHIFTS, seed=seed)]
-    return out + design.jobs(os.path.join(BASE, "resolution"), REDSHIFTS)
+    return out + design.jobs(os.path.join(BASE, "resolution"), REDSHIFTS) + design.jobs(TEST_SET, REDSHIFTS)
 
 
 def D(folder, c, z):
