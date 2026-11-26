@@ -156,12 +156,36 @@ def design_v0(N, seed):
     return rows
 
 
+# Prior v1 (2026-11-23), the wide prior before the production one (also used by studies/emulator_lowres.py): as
+# core/design.py, but w0 [-1.4, -0.6] and wa [-1.45, 0.87] (Planck +-5 sigma; wa scaled up to -0.13 - w0), and instead
+# of A the equivalent DESI mu0 within its 3 sigma limits [-1.08, 0.71], further limited at each n so that |A| <= 0.5
+PRIOR_V1 = design.PRIOR[:5] + [("w0", -1.4, -0.6), ("wa", -1.45, 0.87), ("n", 1.0, 4.0), ("mu0_equiv", -1.08, 0.71)]
+
+
+def dimensions_v1(fixed=()):
+    return [name for name, _, _ in PRIOR_V1 if name not in fixed]
+
+
+def parameters_v1(u, fixed=()):
+    """One point of the unit cube -> the parameters of prior v1 (as design.parameters)."""
+    x, p = dict(zip(dimensions_v1(fixed), u)), {}
+    for name, lo, hi in PRIOR_V1:
+        if name == "wa":
+            hi = min(hi, design.W0WA_MAX - p["w0"])
+        elif name == "mu0_equiv":
+            lo, hi = max(lo, design.mu0_equiv(-design.A_MAX, p["n"])), min(hi, design.mu0_equiv(design.A_MAX, p["n"]))
+        p[name] = design.PLANCK_VALUES[name] if name in fixed else lo + x[name] * (hi - lo)
+    p["A"] = design.A_from_mu0(p["mu0_equiv"], p["n"])
+    p["Omega_cdm"] = p.pop("Omega_cold") - p["Omega_b"]
+    return p
+
+
 def parameters(u, variant):
     """A unit-cube point -> parameters: prior v1 with VARIANTS[variant] fixed at Planck; "9d_R1": prior v1 with
     n = 1 + 3 u and A = -0.5 + u in the last two coordinates (the rectangle R1)."""
     if variant != "9d_R1":
-        return design.parameters(u, "v1", VARIANTS[variant])
-    p = design.parameters(u, "v1")
+        return parameters_v1(u, VARIANTS[variant])
+    p = parameters_v1(u)
     p.update(n=1.0 + 3.0 * u[-2], A=-0.5 + u[-1])
     return {**p, "mu0_equiv": design.mu0_equiv(p["A"], p["n"])}
 
@@ -198,7 +222,7 @@ def truth_wide(args):
 
 def make_sets(variant):
     """wide: the truth of the training, fresh and test sets of a variant (each unless saved already)."""
-    dim = len(design.dimensions("v1", VARIANTS.get(variant, ())))
+    dim = len(dimensions_v1(VARIANTS.get(variant, ())))
 
     def extended():  # 64 points doubled to 512
         u = design.lhs(64, dim, 64)
@@ -290,7 +314,7 @@ def wide(chosen):
 
 def inverse_v1(n, m):
     """The unit-cube coordinates of (n, mu0_equiv) in prior v1 (None outside it)."""
-    (_, n_lo, n_hi), (_, m_lo, m_hi) = design.PRIORS["v1"][-2:]
+    (_, n_lo, n_hi), (_, m_lo, m_hi) = PRIOR_V1[-2:]
     lo, hi = max(m_lo, design.mu0_equiv(-design.A_MAX, n)), min(m_hi, design.mu0_equiv(design.A_MAX, n))
     return ((n - n_lo) / (n_hi - n_lo), (m - lo) / (hi - lo)) if lo <= m <= hi else None
 

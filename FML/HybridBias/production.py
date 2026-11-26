@@ -52,7 +52,7 @@ CORNERS = [  # name, cosmology, (A, n)
 
 def header(N, seed):
     return (f"Production design (core/design.py, prior v2): a Latin hypercube of {N} points in "
-            f"{design.dimensions('v2', FIXED_AT_PLANCK)} (fixed at Planck: {list(FIXED_AT_PLANCK) or 'none'}), seed "
+            f"{design.dimensions(FIXED_AT_PLANCK)} (fixed at Planck: {list(FIXED_AT_PLANCK) or 'none'}), seed "
             f"{seed}; GR + one mu model per cosmology; initial conditions seed {design.SEED}, fixed amplitude; redshifts "
             f"{REDSHIFTS}; scipy {scipy.__version__}; CLASS {runs.CLASS}; binary {runs.NBODY}\n"
             "Extend with: production.py NAME --extend FACTOR (keeps these points; the unit-cube coordinates after | are "
@@ -69,15 +69,15 @@ def setup(folder, N):
             print(time.strftime("%T"), "waiting for the design (if its writer crashed: delete .setup)", flush=True)
             time.sleep(30)
         return
-    u = design.lhs(N, len(design.dimensions("v2", FIXED_AT_PLANCK)), DESIGN_SEED)
-    design.write_design(folder, [(design.parameters(x, "v2", FIXED_AT_PLANCK), x) for x in u], header(N, DESIGN_SEED))
+    u = design.lhs(N, len(design.dimensions(FIXED_AT_PLANCK)), DESIGN_SEED)
+    design.write_design(folder, [(design.parameters(x, FIXED_AT_PLANCK), x) for x in u], header(N, DESIGN_SEED))
 
 
 def extend(folder, factor):
     u_old = np.array([u for c, model, _, u in design.read_design(folder) if model == "GR"])
     seed = DESIGN_SEED + len(open(os.path.join(folder, "design.txt")).readlines())
     u = design.extend(u_old, factor, seed)
-    design.write_design(folder, [(design.parameters(x, "v2", FIXED_AT_PLANCK), x) for x in u[len(u_old):]],
+    design.write_design(folder, [(design.parameters(x, FIXED_AT_PLANCK), x) for x in u[len(u_old):]],
                         f"Extended {time.strftime('%F')}: x{factor} ({len(u_old)} -> {len(u)} cosmologies), seed {seed}",
                         first=len(u_old))
 

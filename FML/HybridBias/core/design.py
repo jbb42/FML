@@ -3,16 +3,13 @@
 1. Linear growth in a flat w0wa background with mu(a) = 1 + A a^n (or any mu(a)), from GR initial conditions as in the
    simulations; and the "equivalent mu0" of a model: the DESI 2024 mu0 (arXiv:2411.12026, mu(a) = 1 + mu0
    Omega_DE(a) / Omega_DE,0) with the same growth over the redshifts the RSD data measure.
-2. The priors, as maps from the unit cube to the parameters:
-     v2 (production, 2026-11-24): every parameter uniform in its range
-        Omega_cold [0.23, 0.40], Omega_b [0.04, 0.06], h [0.6, 0.8], n_s [0.92, 1.01], sigma8 [0.73, 0.90]: BACCO
-        (Zennaro et al. 2023, arXiv:2101.12187, Eq. 8); w0 [-1.3, -0.4], wa [-1.9, 0.25]: the DESI DR2 + CMB + SNe
-        3 sigma region trimmed to the EuclidEmulator2 / Mira-Titan boxes (wa <= 0.25 keeps w0 + wa <= -0.15, where
-        CLASS works); n [1, 4], A [-0.5, 0.5]
-     v1 (2026-11-23): w0 [-1.4, -0.6] and wa [-1.45, 0.87] (Planck +-5 sigma, wa scaled up to -0.13 - w0), and instead
-        of A the equivalent mu0 in the DESI 3 sigma limits [-1.08, 0.71], further limited at each n so |A| <= 0.5
-     v0 (2026-11-17): 3 cosmological parameters (Omega_cdm, w0, wa) and nested mu models (make_design_v0)
-   sigma8 is of the linear CDM + baryon P(k) at z = 0 in GR; A_s is solved for it. M_nu = 0.
+2. The production prior (2026-11-24, "v2"), a map from the unit cube to the parameters, every parameter uniform:
+     Omega_cold [0.23, 0.40], Omega_b [0.04, 0.06], h [0.6, 0.8], n_s [0.92, 1.01], sigma8 [0.73, 0.90]: BACCO
+     (Zennaro et al. 2023, arXiv:2101.12187, Eq. 8); w0 [-1.3, -0.4], wa [-1.9, 0.25]: the DESI DR2 + CMB + SNe
+     3 sigma region trimmed to the EuclidEmulator2 / Mira-Titan boxes (wa <= 0.25 keeps w0 + wa <= -0.15, where CLASS
+     works); n [1, 4], A [-0.5, 0.5]
+   sigma8 is of the linear CDM + baryon P(k) at z = 0 in GR; A_s is solved for it. M_nu = 0. The earlier priors: v1
+   (2026-11-23) in studies/emulator_halofit.py, v0 (2026-11-17) make_design_v0 below.
 3. Latin hypercubes that can be extended later: extend(u, factor) turns one of N points into one of factor * N points
    that contains the old ones, so finished runs stay part of the design (only the unit-cube coordinates are needed,
    which is why design files keep them).
@@ -100,13 +97,9 @@ def A_from_mu0(mu0, n, A_max=0.5):
 
 
 # ---------------------------------------------------------------------------------------------- 2. priors
-PRIORS = {
-    "v2": [("Omega_cold", 0.23, 0.40), ("Omega_b", 0.04, 0.06), ("h", 0.6, 0.8), ("n_s", 0.92, 1.01),
-           ("sigma8", 0.73, 0.90), ("w0", -1.3, -0.4), ("wa", -1.9, 0.25), ("n", 1.0, 4.0), ("A", -0.5, 0.5)],
-    "v1": [("Omega_cold", 0.23, 0.40), ("Omega_b", 0.04, 0.06), ("h", 0.6, 0.8), ("n_s", 0.92, 1.01),
-           ("sigma8", 0.73, 0.90), ("w0", -1.4, -0.6), ("wa", -1.45, 0.87), ("n", 1.0, 4.0), ("mu0_equiv", -1.08, 0.71)],
-}
-W0WA_MAX, A_MAX = -0.13, 0.5  # v1: CLASS fails as w0 + wa -> 0; |A| <= 0.5 (theories have mu - 1 <= 1/3)
+PRIOR = [("Omega_cold", 0.23, 0.40), ("Omega_b", 0.04, 0.06), ("h", 0.6, 0.8), ("n_s", 0.92, 1.01),
+         ("sigma8", 0.73, 0.90), ("w0", -1.3, -0.4), ("wa", -1.9, 0.25), ("n", 1.0, 4.0), ("A", -0.5, 0.5)]
+W0WA_MAX, A_MAX = -0.13, 0.5  # CLASS fails as w0 + wa -> 0; |A| <= 0.5 (theories have mu - 1 <= 1/3)
 PLANCK_VALUES = {"Omega_cold": runs.PLANCK["cosmology_OmegaCDM"] + runs.PLANCK["cosmology_Omegab"],
                  "Omega_b": runs.PLANCK["cosmology_Omegab"], "h": runs.PLANCK["cosmology_h"],
                  "n_s": runs.PLANCK["cosmology_ns"], "sigma8": 0.8111, "w0": -1.0, "wa": 0.0}
@@ -114,30 +107,17 @@ PLANCK_VALUES = {"Omega_cold": runs.PLANCK["cosmology_OmegaCDM"] + runs.PLANCK["
 COLUMNS = ["Omega_cdm", "Omega_b", "h", "n_s", "sigma8", "A_s", "w0", "wa", "A", "n", "mu0_equiv"]
 
 
-def dimensions(prior="v2", fixed=()):
+def dimensions(fixed=()):
     """The names of the hypercube's dimensions, in order (parameters in fixed stay at Planck and are left out)."""
-    return [name for name, _, _ in PRIORS[prior] if name not in fixed]
+    return [name for name, _, _ in PRIOR if name not in fixed]
 
 
-def parameters(u_row, prior="v2", fixed=()):
+def parameters(u_row, fixed=()):
     """One point of the unit cube -> {Omega_cdm, Omega_b, h, n_s, sigma8, w0, wa, A, n, mu0_equiv}."""
-    x = dict(zip(dimensions(prior, fixed), u_row))
-    p = {}
-    for name, lo, hi in PRIORS[prior]:
-        if name in fixed:
-            p[name] = PLANCK_VALUES[name]
-        elif name == "wa" and prior == "v1":
-            p[name] = lo + x[name] * (min(hi, W0WA_MAX - p["w0"]) - lo)
-        elif name == "mu0_equiv":  # v1: within the DESI limits and |A| <= A_MAX at this n
-            lo, hi = max(lo, mu0_equiv(-A_MAX, p["n"])), min(hi, mu0_equiv(A_MAX, p["n"]))
-            p[name] = lo + x[name] * (hi - lo)
-            p["A"] = A_from_mu0(p[name], p["n"])
-        else:
-            p[name] = lo + x[name] * (hi - lo)
-    assert p["w0"] + p["wa"] <= W0WA_MAX
+    x = dict(zip(dimensions(fixed), u_row))
+    p = {name: PLANCK_VALUES[name] if name in fixed else lo + x[name] * (hi - lo) for name, lo, hi in PRIOR}
     p["Omega_cdm"] = p.pop("Omega_cold") - p["Omega_b"]
-    if "mu0_equiv" not in p:  # v2: for reference (DESI 3 sigma: -1.08 to 0.71)
-        p["mu0_equiv"] = mu0_equiv(p["A"], p["n"])
+    p["mu0_equiv"] = mu0_equiv(p["A"], p["n"])  # for reference (DESI 3 sigma: -1.08 to 0.71)
     return p
 
 

@@ -97,6 +97,7 @@ import numpy as np  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))
 import design  # noqa: E402
 import emulator  # noqa: E402
+import emulator_halofit as hf  # noqa: E402  (prior v1, the halofit stand-in)
 import plots  # noqa: E402
 import runs  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402  (after plots, which selects the Agg backend)
@@ -204,13 +205,14 @@ def write_version(v):
     with A_s for sigma8 and the CLASS inputs at low resolution; a shorter training design is extended (its points
     stay)."""
     prior, fixed, seed, ntrain = VERSIONS[v]
-    dims = design.dimensions(prior, fixed)
+    dimensions, parameters = (hf.dimensions_v1, hf.parameters_v1) if prior == "v1" else (design.dimensions, design.parameters)
+    dims = dimensions(fixed)
     for s, u in (("train", design.hypercube(64, ntrain, len(dims), seed)), ("test", design.lhs(100, len(dims), seed + 1))):
         folder = os.path.join(WIDE, v, s)
         first = len(design.read_design(folder)) // 2 if os.path.exists(os.path.join(folder, "design.txt")) else 0
         if first < len(u):
             with Pool(PROCESSES) as pool:
-                ps = pool.starmap(design.parameters, [(x, prior, fixed) for x in u[first:]])
+                ps = pool.starmap(parameters, [(x, fixed) for x in u[first:]])
             header = (f"Extended {time.strftime('%F')}: {first} -> {len(u)} cosmologies" if first else
                       f"lowres_wide {v} {s}: {len(u)} cosmologies (GR + mu0), prior {prior}, varied {dims}, fixed at "
                       f"Planck {list(fixed)}; seed {seed}; train = 64 extended by doubling")
@@ -225,7 +227,7 @@ def write_m3(seed=9300, M=3):
     uc, um = design.hypercube(64, 128, 7, seed), design.hypercube(64 * M, 128 * M, 2, seed + 1)
     u = [np.concatenate([uc[i // M], um[i]]) for i in range(128 * M)]
     with Pool(PROCESSES) as pool:
-        ps = pool.starmap(design.parameters, [(x, "v1") for x in u])
+        ps = pool.starmap(hf.parameters_v1, [(x,) for x in u])
         A_s = [p["A_s"] for p in pool.map(design._solve_A_s, [(folder, c, ps[M * c], runs.LOWRES) for c in range(128)])]
     lines = [f"# lowres_wide 9d_m3 train: 128 cosmologies x (GR + {M} mu), all 9 parameters varied; seed {seed}; "
              "cosmology LHS 64 doubled, mu LHS 192 doubled, cosmology c has mu points 3c..3c+2\n",
@@ -358,7 +360,6 @@ def gp_emu():
 def halofit_page(pdf, P, Y, K):
     """The halofit stand-in (studies/emulator_halofit.py) against the simulations: D_mm of 12 test models, and per
     test model the largest deviation over k (on the stand-in's k, 0.01-1 h/Mpc) in units of max |D| (returned)."""
-    import emulator_halofit as hf
     stand_in = [hf.truth_v0([p[q] for q in ("Omega_cdm", "w0", "wa", "A", "n", "mu0_equiv")])[0][:len(hf.K)] for p in P]
     sim = [np.interp(hf.K, k, emulator.load(os.path.join(p["run"], p["model"]))[1][0] / P_gr[0] - 1)  # all k
            for p, (k, P_gr) in ((p, emulator.load(os.path.join(p["run"], "GR"))) for p in P)]
@@ -391,7 +392,7 @@ def gp_wide(*versions):
                          f"{v}: no training set finished")
             continue
         np.savez(os.path.join(WIDE, f"emulator_{v}.npz"), K=K, truth=Yte, X=Xte, **{f"pred_{N}": pred[N] for N in pred})
-        lines.append(f"{v} (varied: {', '.join(design.dimensions('v1', VERSIONS[v][1]))}): {len(Xte)} test "
+        lines.append(f"{v} (varied: {', '.join(hf.dimensions_v1(VERSIONS[v][1]))}): {len(Xte)} test "
                      f"cosmologies; training sets (first N, finished) {list(n.items())}")
         for name, specs in (("main four", MAIN), ("all 15", ALL)):
             lines += [f"  {name}:   N   " + emulator.HEADER]
@@ -802,7 +803,7 @@ def plot_wide():
         X, e = d["X"], emulator.worst(d["pred_512"], T, K, 0.02, 1.0)
         bad = e > np.percentile(e, 90)
         fig, axes = plt.subplots(2, 5, figsize=(16, 6.4), sharey=True)
-        for a, (ax, label) in enumerate(zip(axes.flat, design.dimensions("v1") + [None])):
+        for a, (ax, label) in enumerate(zip(axes.flat, hf.dimensions_v1() + [None])):
             if label is None:
                 ax.axis("off")
                 continue
