@@ -100,6 +100,7 @@ def A_from_mu0(mu0, n, A_max=0.5):
 PRIOR = [("Omega_cold", 0.23, 0.40), ("Omega_b", 0.04, 0.06), ("h", 0.6, 0.8), ("n_s", 0.92, 1.01),
          ("sigma8", 0.73, 0.90), ("w0", -1.3, -0.4), ("wa", -1.9, 0.25), ("n", 1.0, 4.0), ("A", -0.5, 0.5)]
 W0WA_MAX, A_MAX = -0.13, 0.5  # CLASS fails as w0 + wa -> 0; |A| <= 0.5 (theories have mu - 1 <= 1/3)
+OMEGA_B_H2 = 0.02237  # Planck 2018 omega_b = Omega_b h^2: the value kept when Omega_b is fixed (parameters())
 PLANCK_VALUES = {"Omega_cold": runs.PLANCK["cosmology_OmegaCDM"] + runs.PLANCK["cosmology_Omegab"],
                  "Omega_b": runs.PLANCK["cosmology_Omegab"], "h": runs.PLANCK["cosmology_h"],
                  "n_s": runs.PLANCK["cosmology_ns"], "sigma8": 0.8111, "w0": -1.0, "wa": 0.0}
@@ -116,6 +117,8 @@ def parameters(u_row, fixed=()):
     """One point of the unit cube -> {Omega_cdm, Omega_b, h, n_s, sigma8, w0, wa, A, n, mu0_equiv}."""
     x = dict(zip(dimensions(fixed), u_row))
     p = {name: PLANCK_VALUES[name] if name in fixed else lo + x[name] * (hi - lo) for name, lo, hi in PRIOR}
+    if "Omega_b" in fixed:  # The CMB measures omega_b = Omega_b h^2, not Omega_b: keep omega_b at Planck's for every h
+        p["Omega_b"] = OMEGA_B_H2 / p["h"] ** 2
     p["Omega_cdm"] = p.pop("Omega_cold") - p["Omega_b"]
     p["mu0_equiv"] = mu0_equiv(p["A"], p["n"])  # for reference (DESI 3 sigma: -1.08 to 0.71)
     return p

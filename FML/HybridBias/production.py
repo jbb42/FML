@@ -40,7 +40,9 @@ import runs  # noqa: E402
 
 REDSHIFTS = [round(float(1 / a - 1), 3) for a in np.linspace(0.4, 1.0, 10)]  # Linear in a (z = 1.5 - 0, studies/redshifts.py); ~5 min per output and run
 DESIGN_SEED = 20261118
-FIXED_AT_PLANCK = ()  # Parameters kept at Planck instead of varied: none (the fixing tests, studies/fixing.py)
+# Parameters kept at Planck instead of varied (studies/fixing.py): Omega_b as omega_b = Omega_b h^2 = 0.02237 (so
+# Omega_b follows h), n_s = 0.9649. The hypercube then has 9 - len(FIXED_AT_PLANCK) dimensions
+FIXED_AT_PLANCK = ("Omega_b", "n_s")
 _PLANCK = {"Omega_b": 0.0493, "h": 0.6736, "n_s": 0.9649, "w0": -1.0, "wa": 0.0}
 CORNERS = [  # name, cosmology, (A, n)
     ("most clustering", {**_PLANCK, "Omega_cold": 0.40, "sigma8": 0.90, "h": 0.6, "n_s": 1.01}, (0.5, 1.0)),
