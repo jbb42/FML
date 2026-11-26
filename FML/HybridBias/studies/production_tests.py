@@ -15,6 +15,11 @@
    prior, on the production settings: the independent test set of the production emulator. The first TEST_N here;
    more later by raising TEST_N (the same random sequence, so the first points stay).
 
+5. baryons (2026-11-26): with Omega_b at Planck, fix Omega_b = 0.0493 or omega_b = Omega_b h^2 = 0.02237? At h = 0.6
+   and 0.8 (the edges of the prior; Omega_cold 0.315, sigma8 0.81, LCDM, mu A = 0.3, n = 2), both versions, z = 0 only:
+   the change of D between them (results/production_tests/baryons/{Ob,ob}).
+
+    python3 studies/production_tests.py baryons [run | analyse]  (run: on each node; analyse: the table)
     python3 studies/production_tests.py design      (rastaban: designs and CLASS inputs)
     python3 studies/production_tests.py run [HH:MM] (each compute node; no new run after HH:MM, default 07:00)
     python3 studies/production_tests.py status
@@ -130,9 +135,33 @@ def analyse():
     open(os.path.join(BASE, "summary.txt"), "w").write(text + "\n")
 
 
+def baryons(action):
+    """5. Fixed Omega_b against fixed omega_b at the edges of h."""
+    folders = {v: os.path.join(BASE, "baryons", v) for v in ("Ob", "ob")}
+    if action == "run":
+        for v, folder in folders.items():
+            if not os.path.exists(os.path.join(folder, "design.txt")):
+                points = [({"Omega_cdm": 0.315 - Ob, "Omega_b": Ob, "h": h, "n_s": runs.PLANCK["cosmology_ns"],
+                            "sigma8": 0.81, "w0": -1.0, "wa": 0.0, "A": 0.3, "n": 2.0, "mu0_equiv": design.mu0_equiv(0.3, 2.0)},
+                           f"h = {h}") for h in (0.6, 0.8) for Ob in [0.0493 if v == "Ob" else 0.02237 / h ** 2]]
+                design.write_design(folder, points, f"baryons {v}: Omega_b fixed (Ob) or omega_b fixed (ob); z = 0 only")
+        runs.work(design.jobs(folders["Ob"], [0.0]) + design.jobs(folders["ob"], [0.0]),
+                  os.path.join(BASE, "baryons", "progress.txt"))
+        return
+    print("D(fixed omega_b) - D(fixed Omega_b), largest |dD| over the main four spectra, % of sqrt(P_ii P_jj), k ranges",
+          ", ".join(f"{lo:g}-{hi:g}" for lo, hi in emulator.RANGES))
+    for c, h in enumerate((0.6, 0.8)):
+        (K, D_Ob), (_, D_ob) = D(folders["Ob"], c, 0.0), D(folders["ob"], c, 0.0)
+        P = [emulator.load(os.path.join(folders[v], f"c{c:03d}", "GR"))[1][0] for v in ("Ob", "ob")]
+        print(f"   h = {h}: dD " + " / ".join(f"{x:.3f}" for x in worst(D_ob - D_Ob, K))
+              + f";  GR P_mm itself changes by up to {100 * np.max(np.abs(P[1] / P[0] - 1)):.1f}%")
+
+
 if __name__ == "__main__":
     command = sys.argv[1]
-    if command == "design":
+    if command == "baryons":
+        baryons(sys.argv[2] if len(sys.argv) > 2 else "run")
+    elif command == "design":
         write_designs()
     elif command == "run":
         args = [a for a in sys.argv[2:] if not a.startswith("--")]
