@@ -7,6 +7,7 @@ D_ij = (P_mu - P_GR) / sqrt(P_ii^GR P_jj^GR).
     python3 production.py NAME --extend 2        more cosmologies later: N -> 2N (the first N points and their runs stay;
                                                  on one machine while nothing writes the design), then run again
     python3 production.py NAME --status          how many runs have finished; claimed runs that have not
+    touch results/NAME/STOP                      every node stops taking new jobs (running ones finish)
     python3 production.py corners                the extreme corners of the prior (one run per node at a time)
 
 Start the run command on every node you want to use (results/NAME/ is shared):
@@ -104,4 +105,7 @@ if __name__ == "__main__":
     else:
         setup(folder, int(sys.argv[2]))
         if "--design-only" not in sys.argv:
-            runs.work(design.jobs(folder, REDSHIFTS), os.path.join(folder, "progress.txt"))
+            # GR runs first (2026-11-30): they stay valid whatever the mu runs' initial conditions turn out to be.
+            # touch results/NAME/STOP: every node stops taking new jobs (running ones finish); delete it, then rerun
+            jobs = sorted(design.jobs(folder, REDSHIFTS), key=lambda job: not job[0].endswith("/GR"))
+            runs.work(jobs, os.path.join(folder, "progress.txt"), stop_file=os.path.join(folder, "STOP"))
