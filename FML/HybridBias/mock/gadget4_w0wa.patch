@@ -1,0 +1,155 @@
+From 452ab7b6671e3c739dbb98cb2a8b33bcc8d87ec0 Mon Sep 17 00:00:00 2001
+From: Jonas Broe Bendtsen <jonasbroebendtsen@gmail.com>
+Date: Fri, 11 Dec 2026 15:28:03 +0100
+Subject: [PATCH] w0wa (CPL) dark energy background: new parameters
+ DarkEnergyW0, DarkEnergyWa
+
+rho_DE(a) / rho_DE,0 = a^(-3 (1 + w0 + wa)) exp(-3 wa (1 - a)), smooth (no perturbations).
+- driftfac.h: E_of_a and E_of_a_diff with the w0wa dark energy (so the drift/kick tables, the
+  linear growth ODE used by NGenIC's normalisation and Omega_m(a) follow it); get_OmegaLambda_a too
+- subfind_so.cc, second_order_ics.cc: Omega_m(a) from driftfac.h instead of LCDM formulas
+- allvars: the two parameters (required); documented in 05_parameterfile.md
+
+Tested (256^3): w0 = -1, wa = 0 reproduces the unpatched code step by step; NGenIC's growth
+factor matches an independent ODE to 1e-6; P_w0wa / P_LCDM at low k follows linear theory to
+<= 0.03 % from z = 19 to 0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ documentation/05_parameterfile.md | 12 ++++++++++++
+ src/data/allvars.cc               |  2 ++
+ src/data/allvars.h                |  2 ++
+ src/gravity/second_order_ics.cc   |  4 ++--
+ src/subfind/subfind_so.cc         |  5 ++---
+ src/time_integration/driftfac.h   | 17 ++++++++++++++---
+ 6 files changed, 34 insertions(+), 8 deletions(-)
+
+diff --git a/documentation/05_parameterfile.md b/documentation/05_parameterfile.md
+index f68bfdc..0d49c94 100644
+--- a/documentation/05_parameterfile.md
++++ b/documentation/05_parameterfile.md
+@@ -344,6 +344,18 @@ parameter has to be set to zero.
+ 
+ -------
+ 
++**DarkEnergyW0**  -1.0
++
++Dark energy equation of state w(a) = w0 + wa (1 - a); `OmegaLambda` is then the dark energy density at `z=0`. Smooth dark energy (background only). w0 = -1, wa = 0 is a cosmological constant.
++
++-------
++
++**DarkEnergyWa**  0.0
++
++Dark energy equation of state parameter wa, see `DarkEnergyW0`.
++
++-------
++
+ **OmegaBaryon**  0.04
+ 
+ Baryon density in units of the critical density at `z=0`. This is not
+diff --git a/src/data/allvars.cc b/src/data/allvars.cc
+index 37123ba..10e2538 100644
+--- a/src/data/allvars.cc
++++ b/src/data/allvars.cc
+@@ -67,6 +67,8 @@ void global_data_all_processes::register_parameters(void)
+   add_param("Omega0", &Omega0, PARAM_DOUBLE, PARAM_FIXED);
+   add_param("OmegaBaryon", &OmegaBaryon, PARAM_DOUBLE, PARAM_FIXED);
+   add_param("OmegaLambda", &OmegaLambda, PARAM_DOUBLE, PARAM_FIXED);
++  add_param("DarkEnergyW0", &DarkEnergyW0, PARAM_DOUBLE, PARAM_FIXED);
++  add_param("DarkEnergyWa", &DarkEnergyWa, PARAM_DOUBLE, PARAM_FIXED);
+   add_param("Hubble", &Hubble, PARAM_DOUBLE, PARAM_FIXED);
+   add_param("HubbleParam", &HubbleParam, PARAM_DOUBLE, PARAM_FIXED);
+   add_param("BoxSize", &BoxSize, PARAM_DOUBLE, PARAM_FIXED);
+diff --git a/src/data/allvars.h b/src/data/allvars.h
+index c2edb12..5861ed7 100644
+--- a/src/data/allvars.h
++++ b/src/data/allvars.h
+@@ -135,6 +135,8 @@ struct global_data_all_processes : public parameters
+   double Hubble;         /**< Hubble-constant in internal units */
+   double Omega0;         /**< matter density in units of the critical density (at z=0) */
+   double OmegaLambda;    /**< vaccum energy density relative to crictical density (at z=0) */
++  double DarkEnergyW0;   /**< w0wa: dark energy equation of state w(a) = w0 + wa (1 - a) (CPL), smooth (no perturbations) */
++  double DarkEnergyWa;
+   double OmegaBaryon;    /**< baryon density in units of the critical density (at z=0) */
+   double OmegaCurvature; /**< curvature relative to crictical density (at z=0) */
+   double HubbleParam; /**< little `h', i.e. can be used to scale unit system to absorb uncertain value of Hubble constant.  Only needed
+diff --git a/src/gravity/second_order_ics.cc b/src/gravity/second_order_ics.cc
+index e35ba83..516953f 100644
+--- a/src/gravity/second_order_ics.cc
++++ b/src/gravity/second_order_ics.cc
+@@ -30,14 +30,14 @@
+ 
+ double sim::F1_Omega(double a)
+ {
+-  double omega_a = All.Omega0 / (All.Omega0 + a * (1 - All.Omega0 - All.OmegaLambda) + a * a * a * All.OmegaLambda);
++  double omega_a = Driftfac.get_OmegaMatter_a(a); /* w0wa: from the background in driftfac.h */
+ 
+   return pow(omega_a, 5.0 / 9);
+ }
+ 
+ double sim::F2_Omega(double a)
+ {
+-  double omega_a = All.Omega0 / (All.Omega0 + a * (1 - All.Omega0 - All.OmegaLambda) + a * a * a * All.OmegaLambda);
++  double omega_a = Driftfac.get_OmegaMatter_a(a); /* w0wa: from the background in driftfac.h */
+ 
+   return 2.0 * pow(omega_a, 6.0 / 11);
+ }
+diff --git a/src/subfind/subfind_so.cc b/src/subfind/subfind_so.cc
+index 71da26b..1deb2ff 100644
+--- a/src/subfind/subfind_so.cc
++++ b/src/subfind/subfind_so.cc
+@@ -31,6 +31,7 @@
+ #include "../mpi_utils/generic_comm.h"
+ #include "../subfind/subfind.h"
+ #include "../system/system.h"
++#include "../time_integration/driftfac.h"
+ 
+ static double *R200, *M200;
+ 
+@@ -238,9 +239,7 @@ class sodata_comm : public generic_comm<sodata_in, sodata_out, T_tree, T_domain,
+ template <typename partset>
+ double fof<partset>::subfind_get_overdensity_value(int type, double ascale)
+ {
+-  double z = 1 / ascale - 1;
+-  double omegaz =
+-      All.Omega0 * pow(1 + z, 3) / (All.Omega0 * pow(1 + z, 3) + (1 - All.Omega0 - All.OmegaLambda) * pow(1 + z, 2) + All.OmegaLambda);
++  double omegaz = Driftfac.get_OmegaMatter_a(ascale); /* w0wa: from the background in driftfac.h */
+   double x = omegaz - 1;
+ 
+   if(type == 0)
+diff --git a/src/time_integration/driftfac.h b/src/time_integration/driftfac.h
+index e1fa365..fcf5cc9 100644
+--- a/src/time_integration/driftfac.h
++++ b/src/time_integration/driftfac.h
+@@ -37,14 +37,25 @@ class driftfac
+   double get_scalefactor_for_comoving_distance(double dist);
+   integertime get_gravkick_factor_inverse(double fac);
+ 
+-  static double E_of_a(double a) { return sqrt(All.Omega0 / pow(a, 3) + All.OmegaCurvature / pow(a, 2) + All.OmegaLambda); }
++  /* w0wa: dark energy density rho_DE(a) / rho_DE(1) for w(a) = w0 + wa (1 - a), and its derivative d/da */
++  static double de_density(double a) { return pow(a, -3 * (1 + All.DarkEnergyW0 + All.DarkEnergyWa)) * exp(-3 * All.DarkEnergyWa * (1 - a)); }
+ 
+-  static double E_of_a_diff(double a) { return (-3 * All.Omega0 / pow(a, 4) + -2 * All.OmegaCurvature / pow(a, 3)) / (2 * E_of_a(a)); }
++  static double de_density_diff(double a) { return de_density(a) * (-3 * (1 + All.DarkEnergyW0 + All.DarkEnergyWa) / a + 3 * All.DarkEnergyWa); }
++
++  static double E_of_a(double a)
++  {
++    return sqrt(All.Omega0 / pow(a, 3) + All.OmegaCurvature / pow(a, 2) + All.OmegaLambda * de_density(a));
++  }
++
++  static double E_of_a_diff(double a)
++  {
++    return (-3 * All.Omega0 / pow(a, 4) + -2 * All.OmegaCurvature / pow(a, 3) + All.OmegaLambda * de_density_diff(a)) / (2 * E_of_a(a));
++  }
+ 
+   double linear_growth_factor(double astart, double aend);
+ 
+   static double get_Omega0_a(double a) { return All.Omega0 / pow(a, 3) * pow(All.Hubble / hubble_function(a), 2); }
+-  static double get_OmegaLambda_a(double a) { return All.OmegaLambda * pow(All.Hubble / hubble_function(a), 2); }
++  static double get_OmegaLambda_a(double a) { return All.OmegaLambda * de_density(a) * pow(All.Hubble / hubble_function(a), 2); }
+   static double get_OmegaCurvature_a(double a) { return All.OmegaCurvature / pow(a, 2) * pow(All.Hubble / hubble_function(a), 2); }
+   static double get_OmegaMatter_a(double a) { return get_Omega0_a(a); }
+ 
+-- 
+2.47.3
+

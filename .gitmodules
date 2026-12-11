@@ -1,0 +1,3 @@
+[submodule "FML/HybridBias/mock/gadget4"]
+	path = FML/HybridBias/mock/gadget4
+	url = https://gitlab.mpcdf.mpg.de/vrs/gadget4.git

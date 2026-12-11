@@ -1,0 +1,65 @@
+% GADGET-4 timing test: Planck 2018 LCDM (massless neutrinos, as the emulator), 256^3 in 256 Mpc/h, z = 49 -> 0
+InitCondFile         ./dummy
+OutputDir            /mn/stornext/d8/data/jonasbbe/gadget_mock/tests/w0wa_e22
+SnapshotFileBase     snapshot
+OutputListFilename   outputs.txt      % a = 0.05, 0.4, 0.5, 2/3, 0.8, 1
+ICFormat             1
+SnapFormat           3                % HDF5
+TimeLimitCPU              345600
+CpuTimeBetRestartFile     21600
+MaxMemSize                7000       % MB per MPI task
+TimeBegin                 0.02        % z = 49
+TimeMax                   1.0
+ComovingIntegrationOn     1
+Omega0                    0.31
+OmegaLambda               0.69
+DarkEnergyW0              -0.9
+DarkEnergyWa              -0.2
+OmegaBaryon               0.043152    % omega_b = 0.02237 at h = 0.72
+HubbleParam               0.72
+Hubble                    100.0
+BoxSize                   256.0
+OutputListOn              1
+TimeBetSnapshot           0.0
+TimeOfFirstSnapshot       0.0
+TimeBetStatistics         0.05
+NumFilesPerSnapshot       4
+MaxFilesWithConcurrentIO  4
+% Time integration: standard accuracy, at most 2.5% in ln a per step
+ErrTolIntAccuracy         0.025
+CourantFac                0.15
+MaxSizeTimestep           0.025
+MinSizeTimestep           0.0
+% Tree: relative opening criterion, standard force accuracy
+TypeOfOpeningCriterion    1
+ErrTolTheta               0.7
+ErrTolThetaMax            1.0
+ErrTolForceAcc            0.005
+TopNodeFactor             3.0
+ActivePartFracForNewDomainDecomp  0.01
+DesNumNgb                 64
+MaxNumNgbDeviation        1
+UnitLength_in_cm          3.085678e24   % Mpc/h
+UnitMass_in_g             1.989e43      % 1e10 Msun/h
+UnitVelocity_in_cm_per_s  1e5
+GravityConstantInternal   0
+% Softening: 1/40 of the mean particle spacing (1 Mpc/h), comoving
+SofteningComovingClass0   0.025
+SofteningMaxPhysClass0    0.025
+SofteningClassOfPartType0 0
+SofteningClassOfPartType1 0
+ArtBulkViscConst          1.0
+MinEgySpec                0
+InitGasTemp               0
+% N-GenIC: CLASS P(k) (CDM + baryons, z = 0) rescaled to sigma8 = 0.8111 and back to z = 49 with GADGET's growth
+NSample                   256
+GridSize                  256
+Seed                      271828
+SphereMode                1
+PowerSpectrumType         2
+PowerSpectrumFile         /mn/stornext/u3/jonasbbe/pc/Dokumenter/FML/FML/HybridBias/mock/input/pk_ngenic_mock1_z0.txt
+ReNormalizeInputSpectrum  1
+PrimordialIndex           1.0           % the tilt is already in the CLASS table
+ShapeGamma                0.21          % unused
+Sigma8                    0.81
+InputSpectrum_UnitLength_in_cm 3.085678e24

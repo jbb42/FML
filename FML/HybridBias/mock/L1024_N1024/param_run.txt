@@ -1,0 +1,65 @@
+% GADGET-4 production run 1 (mock 1): Omega_cold 0.31, omega_b 0.02237, n_s 0.9649, h 0.67, sigma8 0.81, w0 -0.9, wa -0.2 (massless neutrinos, as the emulator), 1024^3 in 1024 Mpc/h, z = 49 -> 0
+InitCondFile         ./dummy
+OutputDir            /mn/stornext/d8/data/jonasbbe/gadget_mock/L1024_N1024
+SnapshotFileBase     snapshot
+OutputListFilename   /mn/stornext/u3/jonasbbe/pc/Dokumenter/FML/FML/HybridBias/mock/L1024_N1024/outputs.txt      % a = 0.4, 0.5, 2/3, 0.8, 1 (z = 1.5, 1, 0.5, 0.25, 0)
+ICFormat             1
+SnapFormat           3                % HDF5
+TimeLimitCPU              518400      % 6 days (expected ~2.5)
+CpuTimeBetRestartFile     21600
+MaxMemSize                3500       % MB per MPI task (128 tasks: 448 GB)
+TimeBegin                 0.02        % z = 49
+TimeMax                   1.0
+ComovingIntegrationOn     1
+Omega0                    0.31
+OmegaLambda               0.69        % dark energy today (GADGET-4 with w0wa: ~/local/src/gadget4 branch w0wa, mock/gadget4_w0wa.patch)
+DarkEnergyW0              -0.9
+DarkEnergyWa              -0.2
+OmegaBaryon               0.049833    % omega_b = 0.02237 at h = 0.67
+HubbleParam               0.67
+Hubble                    100.0
+BoxSize                   1024.0
+OutputListOn              1
+TimeBetSnapshot           0.0
+TimeOfFirstSnapshot       0.0
+TimeBetStatistics         0.05
+NumFilesPerSnapshot       16
+MaxFilesWithConcurrentIO  16
+% Time integration: standard accuracy, at most 2.5% in ln a per step
+ErrTolIntAccuracy         0.025
+CourantFac                0.15
+MaxSizeTimestep           0.025
+MinSizeTimestep           0.0
+% Tree: relative opening criterion, standard force accuracy
+TypeOfOpeningCriterion    1
+ErrTolTheta               0.7
+ErrTolThetaMax            1.0
+ErrTolForceAcc            0.005
+TopNodeFactor             3.0
+ActivePartFracForNewDomainDecomp  0.01
+DesNumNgb                 64
+MaxNumNgbDeviation        1
+UnitLength_in_cm          3.085678e24   % Mpc/h
+UnitMass_in_g             1.989e43      % 1e10 Msun/h
+UnitVelocity_in_cm_per_s  1e5
+GravityConstantInternal   0
+% Softening: 1/40 of the mean particle spacing (1 Mpc/h), comoving
+SofteningComovingClass0   0.025
+SofteningMaxPhysClass0    0.025
+SofteningClassOfPartType0 0
+SofteningClassOfPartType1 0
+ArtBulkViscConst          1.0
+MinEgySpec                0
+InitGasTemp               0
+% N-GenIC: CLASS P(k) (CDM + baryons, z = 0, A_s = 2.1529e-9) rescaled to sigma8 = 0.81 and back to z = 49 with GADGET's growth
+NSample                   1024
+GridSize                  1024
+Seed                      271828
+SphereMode                1
+PowerSpectrumType         2
+PowerSpectrumFile         /mn/stornext/u3/jonasbbe/pc/Dokumenter/FML/FML/HybridBias/mock/input/pk_ngenic_mock1_h067_z0.txt
+ReNormalizeInputSpectrum  1
+PrimordialIndex           1.0           % the tilt is already in the CLASS table
+ShapeGamma                0.21          % unused
+Sigma8                    0.81
+InputSpectrum_UnitLength_in_cm 3.085678e24

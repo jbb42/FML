@@ -1,0 +1,10 @@
+# GADGET-4 builds and run logs; the simulation output is on /mn/stornext/d8/data/jonasbbe/gadget_mock
+Gadget4
+build/
+*.log
+*-usedvalues
+all_done.txt
+STOPPED
+__pycache__/
+# Figures (made by plot_halos.py)
+*.png
