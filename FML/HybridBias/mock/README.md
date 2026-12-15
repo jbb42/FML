@@ -52,3 +52,18 @@ Matter P(k) differences are mode-weighted over k bins; same initial conditions, 
 
 `compare_pk.py` makes the P(k) comparisons of the first tests; `../plot_halos.py` plots slices, the most massive halo
 and the mass function of a run.
+
+## Analysis (`analysis/`)
+
+Run on the output folder of a run (all tested on `tests/exactout_e22`); `after_production.sh` runs them on euclid22
+when production run 1 has finished (log `L1024_N1024/analysis.log`, figures in `L1024_N1024/figures/`, text results
+copied to `L1024_N1024/results/`).
+
+- `halo_catalogue.py RUN`: compact catalogues `RUN/halos/halos_zZ.ZZZ.hdf5` (halos: pos, vel, M200m/R200m, M200c,
+  Mvir, FoF mass, particle count, subhalo links; subhalos: pos, vel, mass, Vmax, ...). Velocities are peculiar, km/s
+  (GADGET's `GroupVel` is a^2 dx/dt and is divided by a here; `SubhaloVel` is already peculiar).
+- `quicklook.py RUN FIGURES`: matter P(k) against linear theory, halo mass functions, n(>M200m) table, slices.
+- `hod_pgg.py RUN`: galaxies from a Zheng et al. 2007 HOD on M200m (M_min solved for nbar = 5e-4 (h/Mpc)^3 at every
+  redshift; sigma_logM 0.25, M_1 = 10 M_min, alpha = 1; satellites on NFW profiles with Duffy+08 c200m) in
+  `RUN/galaxies/galaxies_zZ.ZZZ.hdf5`, and real-space P_gg (with and without 1/nbar), P_gm, P_mm in `pk_zZ.ZZZ.txt`
+  (CIC + interlacing on 512^3, bins of width k_f). The estimator reproduces GADGET's own P_mm mode by mode.

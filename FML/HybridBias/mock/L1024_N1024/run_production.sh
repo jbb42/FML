@@ -3,7 +3,7 @@
 #   GADGET-4 with w0wa: upstream c64a4a2 (submodule mock/gadget4) + mock/gadget4_w0wa.patch, built from ~/local/src/gadget4 branch w0wa
 #   1. Simulation (run/Gadget4, param_run.txt): snapshots at exactly z = 1.5, 1, 0.5, 0.25, 0 and the matter P(k) there
 #   2. Halo finding (post/Gadget4, param_post.txt, RestartFlag 3): FoF + SUBFIND on each snapshot
-#   3. Restart files deleted
+#   3. Restart files deleted (the snapshots, P(k) and halo catalogues are kept)
 # Start (from any machine):  ssh euclid22 'setsid nohup <this script> > <this folder>/production.log 2>&1 < /dev/null &'
 # Logs in this folder: status.txt (steps and times), run.log / time.log (simulation), post_N.log (halo finding),
 # ram_MB.txt (node RAM in use: before the start and the peak).

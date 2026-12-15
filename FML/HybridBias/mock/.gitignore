@@ -8,3 +8,7 @@ STOPPED
 __pycache__/
 # Figures (made by plot_halos.py)
 *.png
+# Per run: figures and animations (made by analysis/ and the gallery scripts), status and RAM records of the run
+*/figures/
+*/status.txt
+*/ram_MB.txt

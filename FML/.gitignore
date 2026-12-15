@@ -194,6 +194,8 @@ tests/test_mpi_counts
 ComputePowerSpectra/example/hybridbias
 CosmicWeb/example/cosmicweb
 HOD/example/mock_statistics
+HOD/hod/hod
+SnapshotAnalyzer/snapshot_analyzer
 Cosmology/Growth/tests/test_growth
 CountsInCells/tests/test_spatial
 HOD/tests/test_hod
