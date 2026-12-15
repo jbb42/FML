@@ -5,6 +5,12 @@ The entries below are relative to upstream commit `f9f666a` (April 2026).
 
 ## [Unreleased]
 
+### GadgetUtils: GADGET-4 HDF5 snapshots with NTYPES < 6
+- The HDF5 reader accepts the per-type header arrays (`NumPart_ThisFile`, `NumPart_Total`, `NumPart_Total_HighWord`,
+  `MassTable`) with fewer than 6 elements, as GADGET-4 writes them when compiled with `NTYPES` < 6 (e.g. 2 for dark
+  matter only); the missing types are zero. Before, such snapshots failed with "No NumPart_ThisFile in the header".
+  Test 4 of `GadgetUtils/example/TestHDF5.cpp`.
+
 ### AMRCode: N-GenIC random generator
 - `random_generator = GSL` (new default: gsl_rng_ranlxd1, as N-GenIC/2LPTic/L-PICOLA and SimulationCode's
   `ic_random_generator = GSL`) or `MT19937` (std::mt19937, the previous behaviour). The same seed now gives different
