@@ -448,6 +448,7 @@ ic_lattice_offset = "none"  -- as COLASolver; SimulationCode default "fiducial" 
 ic_use_gravity_model_GR = false
 -- The LPT order to use for the IC
 ic_LPT_order = 2
+ic_LPT_dealiasing = false  -- new (upstream 78f641e9, Dec 2026), required by SimulationCode since then; false = as before
 -- The type of input: 
 -- powerspectrum    (file with [k (h/Mpc), P(k) (Mpc/h)^3])
 -- transferfunction (file with [k (h/Mpc), T(k) Mpc^2])
