@@ -4,7 +4,6 @@
 #include "Cosmology.h"
 #include "GravityModelSettings.h"
 #include "ParameterDefaults.h"
-#include "ShortRangeForce.h"
 
 #include "TransferInput.h"
 #include <FML/Cosmology/Growth/LPTGrowthFactors.h>
@@ -26,6 +25,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -75,6 +75,9 @@ class GravityModel {
     // The growth factors (FML/Cosmology/Growth/LPTGrowthFactors.h; k below 1e-4 h/Mpc is the value there)
     double get_D_1LPT(double a, double koverH0 = 0.0) const { return lpt_growth().D1(std::log(a), koverH0); }
     double get_Dmnu_1LPT(double a, double koverH0 = 0.0) const {
+        // SuperEasy: delta_nu = delta_cb delta_nu/delta_cb(k, a) of the response
+        if (supereasy_neutrinos)
+            return get_D_1LPT(a, koverH0) * supereasy.nu_over_cb(koverH0 * H0_hmpc, a);
         if (not(scaledependent_growth and has_neutrino_transfers()))
             return get_D_1LPT(a, koverH0);
         koverH0 = std::max(koverH0, koverH0low);
@@ -89,10 +92,32 @@ class GravityModel {
     //========================================================================
     bool is_growth_scaledependent() const { return scaledependent_growth; }
 
+    /// The SuperEasy linear response of the massive neutrinos (force_supereasy_massive_neutrinos; nullptr otherwise):
+    /// the force and the growth factors take delta_nu = delta_cb nu_over_cb(k, a) from it (Neutrinos.h)
+    const SIMCODE::NEUTRINOS::SuperEasyResponse * supereasy_response() const {
+        return supereasy_neutrinos ? &supereasy : nullptr;
+    }
+
     //========================================================================
     // Growth rates
     //========================================================================
     double get_f_1LPT(double a, double koverH0 = 0.0) const { return lpt_growth().f1(std::log(a), koverH0); }
+    /// The massive-neutrino source factor (1 - f_nu(a)) + f_nu(a) T_nu/T_cb of the large-scale growth get_D_1LPT(a)
+    /// (the solution at the smallest k of the grid), 1 without massive neutrinos from transfer functions. The time
+    /// stepping needs it for the force of the linear mode, Gf = a^3 E dGp/da
+    double large_scale_neutrino_source_factor(double a) const {
+        if (supereasy_neutrinos)
+            return neutrino_source_factor_supereasy(a, koverH0low);
+        if (not(scaledependent_growth and cosmo->get_fMNu() > 0.0 and transfers))
+            return 1.0;
+        const double fnu = f_nu_of_a(a);
+        if (a < transfers->range().amin)
+            return 1.0 - fnu;
+        const double k = koverH0low * H0_hmpc;
+        const double T_nu = transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, k, a);
+        const double T_cb = transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, k, a);
+        return (1.0 - fnu) + fnu * T_nu / T_cb;
+    }
     double get_f_2LPT(double a, double koverH0 = 0.0) const { return lpt_growth().f2(std::log(a), koverH0); }
     double get_f_3LPTa(double a, double koverH0 = 0.0) const { return lpt_growth().f3a(std::log(a), koverH0); }
     double get_f_3LPTb(double a, double koverH0 = 0.0) const { return lpt_growth().f3b(std::log(a), koverH0); }
@@ -118,8 +143,12 @@ class GravityModel {
                                           {"D1(a,k)", [this](double a, double k) { return get_D_1LPT(a, k); }},
                                           {"D1mnu(a,k)", [this](double a, double k) { return get_Dmnu_1LPT(a, k); }}};
         if (transfers) {
-            // D1_Tk = T_cb(k, a) / T_cb(k, aini); D1mnu_Tk the same for the neutrinos (NaN without massive neutrinos)
+            // D1_Tk = T_cb(k, a) / T_cb(k, aini); D1mnu_Tk the same for the neutrinos (NaN without massive neutrinos,
+            // and outside the redshift range of the tables: the growth factors start deep in the radiation era)
             auto transfer_growth = [this](SIMCODE::TransferSpecies s, double a, double koverH0) {
+                const auto range = transfers->range();
+                if (a < range.amin or a > range.amax)
+                    return std::numeric_limits<double>::quiet_NaN();
                 const double k = koverH0 * H0_hmpc;
                 return transfers->density_over_k_mpc2(s, k, a) / transfers->density_over_k_mpc2(s, k, aini);
             };
@@ -252,9 +281,9 @@ class GravityModel {
     /// The model's own lines of info() (what follows from its parameters, which info() prints; task 0 only)
     virtual void info_model() const {}
 
-    /// A fitted nonlinear P(k) boost over GR, P_model(k, z) / P_GR(k, z) with the same initial conditions (k in h/Mpc),
-    /// for the nonlinear predictions in the P(k) outputs (Simulation::nonlinear_over_linear_prediction). Empty (the
-    /// default) if the model has none
+    /// A nonlinear P(k) boost over GR (fit or emulator), P_model(k, z) / P_GR(k, z) with the same initial conditions
+    /// (k in h/Mpc), for the nonlinear predictions in the P(k) outputs (Simulation::nonlinear_over_linear_prediction).
+    /// Empty (the default) if the model has none, or none at this redshift (then the outputs repeat linear theory)
     virtual std::function<double(double)> nonlinear_boost_over_GR([[maybe_unused]] double redshift) const { return {}; }
 
     //========================================================================
@@ -279,10 +308,19 @@ class GravityModel {
         // The transfer functions (CAMB, CLASS or the internal solver) are loaded once by the caller and given with
         // set_transfers before this (Main.cpp; the same object is used by the initial conditions and the analysis).
         // The growth factors with massive neutrinos are computed from them (and start at their highest redshift)
+        // With force_supereasy_massive_neutrinos they come from the SuperEasy response instead (no transfer functions)
         this->scaledependent_growth = this->cosmo->get_fMNu() > 0.0;
-        FML::assert_mpi(not(this->cosmo->get_OmegaMNu() > 0.0 and not transfers),
+        supereasy_neutrinos =
+            SIMCODE::get_parameter<bool>(param, "force_supereasy_massive_neutrinos") and this->cosmo->get_fMNu() > 0.0;
+        if (supereasy_neutrinos)
+            supereasy = SIMCODE::NEUTRINOS::SuperEasyResponse(this->cosmo->get_neutrino_masses_eV(),
+                                                              this->cosmo->get_OmegaM(),
+                                                              this->cosmo->get_neutrino_temperature_eV(1.0),
+                                                              this->cosmo->get_fMNu());
+        FML::assert_mpi(not(this->cosmo->get_OmegaMNu() > 0.0 and not transfers and not supereasy_neutrinos),
                         "Massive neutrinos need ic_type_of_input = camb, class, internal or tables (the growth factors "
-                        "with massive neutrinos are computed from the transfer functions)");
+                        "with massive neutrinos are computed from the transfer functions), or "
+                        "force_supereasy_massive_neutrinos = true");
 
         // Experimental option with finite-difference forces (instead of fourier)
         force_use_finite_difference_force = SIMCODE::get_parameter<bool>(param, "force_use_finite_difference_force");
@@ -345,73 +383,24 @@ class GravityModel {
     /// Whether G_eff/G depends on k (then the force and the growth do too)
     virtual bool geff_scale_dependent() const { return quasi_static and quasi_static->scale_dependent(); }
 
-    // Defaults for new models: sample their existing Geff function at a large finite k.
-    // Units of k are H0/c, as in GeffOverG. Override for an exact asymptote when known.
-    static constexpr double short_range_fiducial_koverH0 = 1e12;
-    virtual double GeffOverG_highk(double a) const { return GeffOverG(a, short_range_fiducial_koverH0); }
-    // Comoving Mpc/h. The zero sentinel denotes an infinite-range surrogate.
-    virtual double short_range_comoving_range(double /*a*/) const { return 0.; }
-    virtual bool short_range_screening_active() const { return false; }
-    void validate_short_range_support() const {
-        if (NDIM != 3 || uses_finite_difference_force() || short_range_screening_active())
-            throw std::invalid_argument("force_short_range requires 3D continuous Fourier forces with screening and "
-                                        "exact nonlinear solvers disabled");
-    }
-    SIMCODE::ShortRangeInteraction short_range_interaction(double a) const {
-        if (!(a > 0) || !std::isfinite(a))
-            throw std::invalid_argument("Invalid short-range force epoch");
-        SIMCODE::ShortRangeInteraction model{GeffOverG(a, 0), GeffOverG_highk(a), short_range_comoving_range(a)};
-        model.validate();
-        return model;
-    }
-    // Coordinate errors and parameter consistency before any force communication.
-    SIMCODE::ShortRangeInteraction checked_short_range_interaction(double a) const {
-        SIMCODE::ShortRangeInteraction model;
-        int valid = 1;
-        try {
-            validate_short_range_support();
-            model = short_range_interaction(a);
-        } catch (const std::exception &) {
-            valid = 0;
-        }
-        FML::MinOverTasks(&valid);
-        if (!valid)
-            throw std::invalid_argument("Invalid/unsupported short-range model on at least one rank");
-        double low[]{a, model.mu0, model.muinf, model.range_mpch}, high[4];
-        std::copy_n(low, 4, high);
-        FML::MinArrayOverTasks(low, 4);
-        FML::MaxArrayOverTasks(high, 4);
-        if (!std::equal(low, low + 4, high))
-            throw std::invalid_argument("Short-range model or epoch differs across ranks");
-        return model;
-    }
-    template <class P>
-    void kick_short_range(FML::PARTICLE::MPIParticles<P> & particles,
-                          const SIMCODE::ShortRangeSettings & settings,
-                          double a,
-                          double boxsize,
-                          double dt) const {
-        if (!settings.enabled || dt == 0)
-            return;
-        SIMCODE::kick_short_range(particles,
-                                  settings,
-                                  boxsize,
-                                  1.5 * cosmo->get_OmegaM() * cosmo->clustering_mass_factor(a) * a,
-                                  dt,
-                                  checked_short_range_interaction(a));
-    }
-
     // Factors in the LPT equations
     virtual double source_factor_1LPT([[maybe_unused]] double a, [[maybe_unused]] double koverH0 = 0) const {
         // Interacting dark energy: the mass perturbation of the CDM+baryons (ide_mass_growth; 0 otherwise)
         double factor = 1.0 + ide_mass_growth(a);
         const double fnu = f_nu_of_a(a);
-        if (fnu > 0.0 and koverH0 > 0.0) {
-            if (transfers) {
+        if (supereasy_neutrinos) {
+            factor *= neutrino_source_factor_supereasy(a, koverH0);
+        } else if (fnu > 0.0 and koverH0 > 0.0) {
+            if (transfers and a < transfers->range().amin) {
+                // Before the tables (only with relativistic neutrinos at the start): not clustering
+                factor *= 1.0 - fnu;
+            } else if (transfers) {
+                // (the growth ODE's steps can end a little after the tables: the value at their end)
+                const double at = std::min(a, transfers->range().amax);
                 const double T_nu =
-                    transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, koverH0 * H0_hmpc, a);
+                    transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, koverH0 * H0_hmpc, at);
                 const double T_cb =
-                    transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, koverH0 * H0_hmpc, a);
+                    transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, koverH0 * H0_hmpc, at);
                 factor *= (1.0 - fnu) + fnu * T_nu / T_cb;
             }
         }
@@ -490,46 +479,6 @@ class GravityModel {
         return 1.0;
     }
 
-    // Model-owned split. The resolved remainder keeps arbitrary future Geff(k,a) models intact:
-    // mu_long = mu_true - mu_pair + mu_pair_long. For an exact Yukawa model the remainder is zero.
-    void compute_force_for_step(double a,
-                                double H0Box,
-                                FFTWGrid<NDIM> & density,
-                                const std::string & assignment,
-                                std::array<FFTWGrid<NDIM>, NDIM> & force,
-                                const FML::NBODY::ForceOptions & options,
-                                const SIMCODE::ShortRangeSettings & settings) const {
-        if (!settings.enabled) {
-            compute_force(a, H0Box, density, assignment, force, options);
-            return;
-        }
-        const auto model = checked_short_range_interaction(a);
-        double boxsize = 0;
-        int valid = 1;
-        std::optional<FML::SHORT_RANGE_GRAVITY::Kernel> storage;
-        try {
-            if (!(H0Box > 0) || !std::isfinite(H0Box))
-                throw std::invalid_argument("Invalid box scale");
-            boxsize = H0Box / H0_hmpc;
-            auto filter_settings = settings;
-            filter_settings.table_points = 0;
-            storage.emplace(model.kernel(filter_settings, boxsize));
-        } catch (const std::exception &) {
-            valid = 0;
-        }
-        FML::MinOverTasks(&valid);
-        if (!valid)
-            throw std::invalid_argument("Invalid short-range force kernel on at least one rank");
-        const auto & kernel = *storage;
-        FML::NBODY::compute_delta_fifth_force<NDIM>(density, density_workspace, [&](double kbox) {
-            const double k2 = kbox * kbox;
-            return GeffOverG_force(a, kbox / H0Box) - model.fourier_multiplier(k2, boxsize) +
-                   model.prefactor() * kernel.long_range_filter(k2);
-        });
-        compute_force_from_total_density(
-            density_workspace, 1.5 * cosmo->get_OmegaM() * cosmo->clustering_mass_factor(a) * a, assignment, force, options);
-    }
-
     //========================================================================
     // The force D Phi from the (total) density that sources it, D^2 Phi = norm_poisson_equation * density:
     // with finite differences of the potential (force_use_finite_difference_force) or in Fourier space.
@@ -574,21 +523,35 @@ class GravityModel {
     // D1 = 1 at aini.
     //========================================================================
     virtual void compute_growth_factors() {
-        // With massive neutrinos the transfer functions are needed: we cannot start earlier than they go
-        const bool nu_growth = scaledependent_growth and cosmo->get_fMNu() > 0.0;
+        // With massive neutrinos the transfer functions are needed: we cannot start earlier than they go (not with the
+        // SuperEasy response, which starts in the radiation era as without neutrinos)
+        const bool nu_growth = scaledependent_growth and cosmo->get_fMNu() > 0.0 and not supereasy_neutrinos;
         if (nu_growth) {
             const double zstart = SIMCODE::transfer_zmax(*transfers);
             const double astart = 1.0 / (1.0 + zstart);
             if (alow < astart)
                 alow = astart;
-            if (aini < astart)
+            // Earlier than the tables is fine while the neutrinos are relativistic there: they do not cluster before
+            // the tables (source_factor_1LPT, large_scale_neutrino_source_factor, linear neutrinos in the force)
+            const bool relativistic_before_tables =
+                cosmo->get_neutrino_mean_energy_factor(astart) > SIMCODE::neutrino_relativistic_energy_factor;
+            if (aini < astart and relativistic_before_tables)
+                alow = aini;
+            if (aini < astart and not relativistic_before_tables)
                 throw std::runtime_error(
                     "Transferdata provided are only up to z = " + std::to_string(zstart) +
                     ", but we want to start simulation at z = " + std::to_string(1.0 / aini - 1.0) +
                     " Provide the required data, put OmegaMNu = 0.0 or set it so that we don't use scaledependent "
                     "growth!");
         }
-        const bool use_neutrino_transfer = transfers and nu_growth;
+        // While the neutrinos are relativistic at the start they are radiation (in the background, not clustering), as
+        // massless neutrinos in LCDM: the growth starts from the radiation-matter growing mode, not from the growth
+        // rate of the transfer functions (at early times and large scales they hold the synchronous-gauge
+        // super-horizon mode; with the rate of the tables D1 decreased at first, so BullFrog refused to start at
+        // z > 1e5, and one step from z = 1e3 was +37% off)
+        const bool nu_relativistic_at_start =
+            nu_growth and cosmo->get_neutrino_mean_energy_factor(alow) > SIMCODE::neutrino_relativistic_energy_factor;
+        const bool use_neutrino_transfer = transfers and nu_growth and not nu_relativistic_at_start;
 
         // f_nu(x) on a fine grid covering the integration (LPTGrowthFactors may start up to ~1e5 earlier than alow in
         // the radiation era; outside the range f_nu is evaluated directly)
@@ -625,7 +588,7 @@ class GravityModel {
         gs.n_a = npts_loga;
         gs.a_normalize = aini;
         // Deep in the radiation era (not possible when we need the transfer data for massive neutrinos)
-        gs.start_in_radiation_era = not nu_growth;
+        gs.start_in_radiation_era = not nu_growth or nu_relativistic_at_start;
         gs.scale_dependent = scaledependent_growth;
         gs.koverH0_min = koverH0low;
         gs.koverH0_max = koverH0high;
@@ -635,17 +598,20 @@ class GravityModel {
 
         // The massive neutrino growth D1mnu(k, a) = T_nu(k, a) / T_cb(k, aini) from the transfer functions (else
         // get_Dmnu_1LPT is D1: the neutrinos as CDM)
-        if (scaledependent_growth and has_neutrino_transfers()) {
+        if (scaledependent_growth and has_neutrino_transfers() and not supereasy_neutrinos) {
             const auto & xs = growth->x_grid();
             const auto & lks = growth->logk_grid();
             DVector2D D1mnu(lks.size(), DVector(xs.size()));
             for (size_t i = 0; i < lks.size(); i++) {
                 const double k = std::exp(lks[i]) * H0_hmpc;
                 const double Tcb_ini = transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, k, aini);
+                // The growth can start before the tables while the neutrinos are relativistic there (they do not
+                // cluster): the value at the start of the tables
+                const auto range = transfers->range();
                 for (size_t j = 0; j < xs.size(); j++)
-                    D1mnu[i][j] =
-                        transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, k, std::exp(xs[j])) /
-                        Tcb_ini;
+                    D1mnu[i][j] = transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, k,
+                                                                 std::clamp(std::exp(xs[j]), range.amin, range.amax)) /
+                                  Tcb_ini;
             }
             Dmnu_1LPT_of_logkoverH0_loga.create(lks, xs, D1mnu, "D1mnuLPT(log(k/H0),log(a))");
         }
@@ -662,8 +628,17 @@ class GravityModel {
     /// (name, value) of the parameters in settings that are used (printed by info())
     std::vector<std::pair<std::string, std::string>> settings_printed;
 
-    // For massive neutrinos we need transfer functions
+    // For massive neutrinos we need transfer functions (or the SuperEasy response)
     std::shared_ptr<TransferProvider> transfers;
+    bool supereasy_neutrinos{false};
+    SIMCODE::NEUTRINOS::SuperEasyResponse supereasy;
+    /// The massive-neutrino source factor of the CDM+baryon growth with the SuperEasy response: (1 - f_nu(a)) +
+    /// f_nu(a) delta_nu/delta_cb(k, a), as with the transfer functions (f_nu(a) of the background, delta_nu/delta_cb
+    /// the same as in the force)
+    double neutrino_source_factor_supereasy(double a, double koverH0) const {
+        const double fnu = f_nu_of_a(a);
+        return (1.0 - fnu) + fnu * supereasy.nu_over_cb(koverH0 * H0_hmpc, a);
+    }
     bool has_neutrino_transfers() const {
         return transfers and transfers->has_density(SIMCODE::TransferSpecies::MassiveNeutrino);
     }

@@ -2,6 +2,8 @@
 #define ANALYZEANDOUTPUT_HEADER
 
 #include <FML/ComputePowerSpectra/ComputePowerSpectrum.h>
+#include <map>
+#include <tuple>
 #include <FML/ComputePowerSpectra/HybridBiasLinearFieldIO.h>
 #include <FML/ComputePowerSpectra/HybridBiasSpectra.h>
 #include <FML/ComputePowerSpectra/HybridBiasOneLoop.h>
@@ -72,7 +74,7 @@ void output_pofk_for_every_step(const NBodySimulation<NDIM, T> & sim) {
         auto pofk_cb = [&](double k) { return sim.linear_pofk_cb(k, 1.0 / (1.0 + redshift)); };
 
         // The nonlinear prediction P_NL / P_linear (if there is one for the model): the EuclidEmulator2 boost for LCDM
-        // and w0waCDM, with the fitted boost over GR for f(R) (n = 1)
+        // and w0waCDM, with the e-MANTIS boost over GR for f(R) (n = 1)
         const auto non_linear_boost_of_k = sim.nonlinear_over_linear_prediction(redshift);
 
         std::string filename =
@@ -146,7 +148,7 @@ void output_pofk_for_every_step(const NBodySimulation<NDIM, T> & sim) {
             params.output.path("pofk_" + params.simulation.name + "_total_z" + redshift_to_string(redshift) + ".txt");
 
         // The nonlinear prediction P_NL / P_linear (if there is one for the model): the EuclidEmulator2 boost for LCDM
-        // and w0waCDM, with the fitted boost over GR for f(R) (n = 1)
+        // and w0waCDM, with the e-MANTIS boost over GR for f(R) (n = 1)
         const auto non_linear_boost_of_k = sim.nonlinear_over_linear_prediction(redshift);
 
         std::ofstream fp(filename.c_str());
@@ -259,6 +261,14 @@ void compute_bispectrum(NBodySimulation<NDIM, T> & sim, double redshift, std::st
         std::cout << "#=====================================================\n";
     }
 
+    // The bin counts N123 depend only on the mesh and the bins, not on the particles: computed at the first output
+    // and reused at the others (half the work of an output)
+    static std::map<std::tuple<int, int, bool, bool>, std::vector<double>> bincount_cache;
+    const auto bincount_key =
+        std::make_tuple(bispectrum_nmesh, bispectrum_nbins, bool(bofk.shell_overlap_weights), bool(bofk.dealias));
+    if (auto cached = bincount_cache.find(bincount_key); cached != bincount_cache.end())
+        bofk.set_bincount(cached->second, bispectrum_nmesh);
+
     FML::CORRELATIONFUNCTIONS::compute_bispectrum<NDIM, T, false, SimulationGrid>(bispectrum_nmesh,
                                                   part.get_particles_ptr(),
                                                   part.get_npart(),
@@ -266,6 +276,7 @@ void compute_bispectrum(NBodySimulation<NDIM, T> & sim, double redshift, std::st
                                                   bofk,
                                                   bispectrum_density_assignment_method,
                                                   bispectrum_interlacing);
+    bincount_cache[bincount_key] = bofk.N123;
     bofk.scale(simulation_boxsize);
 
     // Output to file
@@ -1209,7 +1220,7 @@ void write_power_spectra(NBodySimulation<NDIM, T> & sim,
     if (FML::ThisTask == 0) {
 
         // The nonlinear prediction P_NL / P_linear (if there is one for the model): the EuclidEmulator2 boost for LCDM
-        // and w0waCDM, with the fitted boost over GR for f(R) (n = 1)
+        // and w0waCDM, with the e-MANTIS boost over GR for f(R) (n = 1)
         const auto non_linear_boost_of_k = sim.nonlinear_over_linear_prediction(redshift);
 
         std::string filename = snapshot_folder + "/pofk_z" + redshiftstring + ".txt";

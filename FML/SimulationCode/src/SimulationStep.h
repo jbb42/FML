@@ -81,10 +81,29 @@ void NBodySimulation<NDIM, T>::run() {
         // The steps to take till the next output
         const double amin = (ioutput == 0) ? 1.0 / (1.0 + zini) : 1.0 / (1.0 + output_redshifts[ioutput - 1]);
         const double amax = 1.0 / (1.0 + output_redshifts[ioutput]);
+        if (params.timestep.scaledependent_kick and not scaledependent_kick)
+            scaledependent_kick = std::make_unique<SIMCODE::ScaleDependentKick<NDIM>>(cosmo, grav);
         const auto steps = stepper.steps(amin, amax, nsteps[ioutput]);
         std::map<SIMCODE::ParticleSpecies, std::vector<Step>> steps_of_species;
         for (auto & [species, species_stepper] : species_steppers)
             steps_of_species[species] = species_stepper.restep(steps);
+
+        // The N-body gauge source is evaluated at the time of the kick: while it is large (radiation era) large steps
+        // misrepresent it (100 steps linear in a from z = 1000: +8% to +24% in P(k, z = 0) at k < 0.04 h/Mpc;
+        // logarithmic steps are fine)
+        if (nbody_gauge and ioutput == 0 and FML::ThisTask == 0) {
+            for (const auto & st : steps) {
+                if (1.0 / st.apos - 1.0 > 50.0 and st.apos_new > st.apos and
+                    std::log(st.apos_new / st.apos) > max_dloga_nbody_gauge) {
+                    std::cout << "WARNING: force_nbody_gauge with a step from z = " << 1.0 / st.apos - 1.0
+                              << " to z = " << 1.0 / st.apos_new - 1.0 << " (dlog(a) = " << std::log(st.apos_new / st.apos)
+                              << " > " << max_dloga_nbody_gauge
+                              << "): the source is not followed accurately at early times with large steps; use "
+                                 "timestep_scalefactor_spacing = logarithmic or more steps\n";
+                    break;
+                }
+            }
+        }
 
         if (nsteps[ioutput] > 0) {
             for (int istep = 0; istep <= nsteps[ioutput]; istep++) {
@@ -115,6 +134,11 @@ void NBodySimulation<NDIM, T>::run() {
                 species_steps.clear();
                 for (auto & [species, species_step_list] : steps_of_species)
                     species_steps[species] = species_step_list[istep];
+                // The linear sources (N-body gauge, linear neutrinos) need delta_cb(k,zini), stored from the first
+                // force evaluation. If the first step has no kick at zini (BullFrog: its first force is in the
+                // middle of the first step) store it from the particles now
+                if (ioutput == 0 and istep == 0 and steps[istep].delta_time_kick == 0.0)
+                    store_initial_density_field_from_particles(steps[istep].apos);
                 step(steps[istep]);
 
                 // Most plans are made by now (initial conditions and the first step): save them already so that
@@ -167,11 +191,70 @@ void NBodySimulation<NDIM, T>::set_force_settings_for_step(double a) {
         current_force.deconvolve_window = true;
     }
     force_options.deconvolve = current_force.deconvolve_window;
+    // The windows in the force: one from the density (assignment and sheet assign with the kernel; nufft and
+    // sheet_nufft are exact) and one from the interpolation to the particles (assignment; nufft is exact)
+    force_options.deconvolve_window_power =
+        int(current_force.density_method == "assignment" or current_force.density_method == "sheet") +
+        int(current_force.interpolation_method == "assignment");
+    // The lattice-calibrated Green's function while the particles are close to the lattice
+    force_options.lattice_greens = nullptr;
+    if (f.lattice_greens) {
+        if (1.0 / a - 1.0 > f.lattice_greens_until_redshift) {
+            force_options.lattice_greens = lattice_greens_for_current_force();
+        } else if (not lattice_greens_cache.empty()) {
+            lattice_greens_cache.clear();
+            if (FML::ThisTask == 0)
+                std::cout << "End of the lattice-calibrated Green's function at z = " << 1.0 / a - 1.0 << "\n";
+        }
+    }
     early_force = early;
     if (not early)
         initial_density_field.end_of_early_force();
     if (early and FML::ThisTask == 0)
         std::cout << "Using the early-time force (" << f.early_method << ") at z = " << 1.0 / a - 1.0 << "\n";
+}
+
+/// The lattice-calibrated Green's function for the force settings of the step (current_force, force_options), made
+/// the first time they are used. See FML/NBody/LatticeGreensFunction.h
+template <int NDIM, class T>
+auto NBodySimulation<NDIM, T>::lattice_greens_for_current_force() -> const FML::NBODY::LatticeGreensFunction * {
+    if constexpr (NDIM != 3) {
+        throw std::runtime_error("force_lattice_greens_function is only implemented in 3D");
+    } else {
+        const auto & f = current_force;
+        const int deconvolve_power = force_options.deconvolve ? force_options.deconvolve_window_power : 0;
+        const std::string key = f.density_assignment_method + "_" + std::to_string(f.interlacing_order) + "_" +
+                                std::to_string(deconvolve_power) + "_" + std::to_string(force_options.laplace_kernel) +
+                                "_" + std::to_string(force_options.gradient_kernel);
+        auto & lg = lattice_greens_cache[key];
+        if (lg)
+            return lg.get();
+        FML::NBODY::LatticeGreensFunction::Settings st;
+        st.Npart_1D = params.particle.Npart_1D;
+        st.Nmesh = f.nmesh;
+        st.assignment_order = FML::INTERPOLATION::interpolation_order_from_name(f.density_assignment_method);
+        st.lattice_offset.fill(lattice_offset_in_force_cells());
+        st.shifts = FML::INTERPOLATION::generate_interlacing_shifts<3>(f.interlacing_order, 1.0);
+        st.laplace_kernel = force_options.laplace_kernel;
+        st.gradient_kernel = force_options.gradient_kernel;
+        st.deconvolve_window_power = deconvolve_power;
+        const int m = f.nmesh / params.particle.Npart_1D;
+        st.taper_kmin = params.force.lattice_greens_taper_kmin > 0.0 ? params.force.lattice_greens_taper_kmin
+                                                                     : (m == 1 ? 1.0 : 0.7);
+        st.taper_kmax = 1.0;
+        st.cap = params.force.lattice_greens_cap >= 1.0 ? params.force.lattice_greens_cap
+                                                         : (m == 1 ? std::numeric_limits<double>::infinity() : 3.0);
+        timer.StartTiming("LatticeGreensFunction");
+        lg = std::make_unique<FML::NBODY::LatticeGreensFunction>(st);
+        timer.EndTiming("LatticeGreensFunction");
+        if (FML::ThisTask == 0)
+            std::cout << "Lattice-calibrated Green's function: " << f.density_assignment_method
+                      << ", force grid = " << m << " x particle grid, lattice offset "
+                      << lattice_offset_in_force_cells() << " cell, " << st.shifts.size()
+                      << " interlacing shift(s), deconvolution power " << deconvolve_power << ", taper from "
+                      << st.taper_kmin << " k_Ny, cap " << st.cap << "\n";
+        return lg.get();
+    }
 }
 
 /// The density grid of the PM step (the grid of the previous step if it has the same size and extra slices,
@@ -231,7 +314,10 @@ void NBodySimulation<NDIM, T>::step(const Step & s) {
     const auto nleftright = FML::INTERPOLATION::get_extra_slices(force.density_assignment_method);
     if (force.interlacing_order > 1 and s.delta_time_kick != 0.0 and not sim.enforce_LPT_trajectories) {
         kick_with_interlaced_force(s);
-        return drift_and_lightcone(s);
+        drift_and_lightcone(s);
+        if (scaledependent_kick)
+            scaledependent_kick->after_step(s);
+        return;
     }
 
     // Compute total density field
@@ -254,24 +340,34 @@ void NBodySimulation<NDIM, T>::step(const Step & s) {
     // Compute forces and kick particles (updates velocity)
     std::array<FFTWGrid<NDIM>, NDIM> & force_real = pm_force_grids;
     if (s.delta_time_kick != 0.0 and not sim.enforce_LPT_trajectories) {
+        if (scaledependent_kick)
+            scaledependent_kick->apply(density_grid_fourier, s, params.simulation.boxsize);
         timer.StartTiming("ComputeForce");
-        grav->compute_force_for_step(s.apos,
-                                     grav->H0_hmpc * sim.boxsize,
-                                     density_grid_fourier,
-                                     force.density_assignment_method,
-                                     force_real,
-                                     force_options,
-                                     force.short_range);
+        grav->compute_force(s.apos,
+                            grav->H0_hmpc * sim.boxsize,
+                            density_grid_fourier,
+                            force.density_assignment_method,
+                            force_real,
+                            force_options);
         timer.EndTiming("ComputeForce");
 
         timer.StartTiming("Kick");
         if (force.interpolation_method == "nufft") {
-            // Exact evaluation of the Fourier series of the force at the particle positions (one species)
-            SIMCODE::kick_particles_nufft<NDIM>(part,
-                                                force_real,
-                                                s.delta_time_kick,
-                                                s.velocity_scale,
-                                                force.nufft_epsilon);
+            // Exact evaluation of the Fourier series of the force at the particle positions (the force grids are
+            // transformed once and used for all the species)
+            for (int idim = 0; idim < NDIM; idim++)
+                force_real[idim].fftw_r2c();
+            for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo & info) {
+                const Step & si = step_of(s, info);
+                SIMCODE::kick_particles_nufft<NDIM>(particles,
+                                                    info,
+                                                    force_real,
+                                                    s.apos,
+                                                    si.delta_time_kick,
+                                                    si.velocity_scale,
+                                                    force.nufft_epsilon,
+                                                    sim.boxsize);
+            });
         } else {
             for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo & info) {
                 const Step & si = step_of(s, info);
@@ -284,26 +380,13 @@ void NBodySimulation<NDIM, T>::step(const Step & s) {
                                               force.density_assignment_method,
                                               sim.boxsize);
             });
-            // COLA with a species whose friction differs from that of the frame (CDM+baryons): its COLA velocity
-            // v - v_LPT gets (velocity_scale_species - velocity_scale_frame) v_LPT(avel), the part of the change of
-            // the LPT velocity the frame's kick (below) does not have
-            if (cola.enabled)
-                for_each_cb_species([&](MPIParticles & particles, const SIMCODE::SpeciesInfo & info) {
-                    const double extra = step_of(s, info).velocity_scale - s.velocity_scale;
-                    if (extra != 0.0)
-                        cola.add_on_LPT_velocity(particles, s.avel, extra);
-                });
-            // Coupled quintessence with CDM and baryon particles: the fifth force on the CDM
-            if (cdm_fifth_force_separate())
-                kick_cdm_fifth_force(s, density_grid_fourier, force_real);
         }
-        kick_short_range_force(s);
-        // The delta-f weights depend on the momenta
-        if (has_neutrino_particles())
-            part_neutrinos.update_weights();
+        kick_species_extras(s, density_grid_fourier, force_real);
         timer.EndTiming("Kick");
     }
     drift_and_lightcone(s);
+    if (scaledependent_kick)
+        scaledependent_kick->after_step(s);
 }
 
 /// A force of the CDM on the CDM alone (GravityModel::has_cdm_fifth_force: coupled quintessence) with CDM and baryon
@@ -336,17 +419,27 @@ void NBodySimulation<NDIM, T>::kick_cdm_fifth_force(const Step & s,
     timer.EndTiming("CDMFifthForce");
 }
 
-/// Add the short acceleration once, after the ordinary PM velocity scaling and before any drift.
+/// What every PM kick of the species is followed by (whichever way the force was computed and interpolated):
+/// - COLA with a species whose friction differs from that of the frame (CDM+baryons): its COLA velocity v - v_LPT
+///   gets (velocity_scale_species - velocity_scale_frame) v_LPT(avel), the part of the change of the LPT velocity
+///   the frame's kick does not have
+/// - coupled quintessence with CDM and baryon particles: the fifth force on the CDM (computed in the density and
+///   force grids of the step; not with force interlacing or NUFFT, see ModelCompatibility.h)
+/// - the delta-f weights of the neutrino particles (they depend on the momenta)
 template <int NDIM, class T>
-void NBodySimulation<NDIM, T>::kick_short_range_force(const Step & s) {
-    if (!current_force.short_range.enabled || s.delta_time_kick == 0)
-        return;
-    if constexpr (NDIM == 3) {
-        timer.StartTiming("ShortRangeForce");
-        grav->kick_short_range(part, current_force.short_range, s.apos, params.simulation.boxsize, s.delta_time_kick);
-        timer.EndTiming("ShortRangeForce");
-    } else
-        throw std::invalid_argument("Short-range integration requires NDIM=3");
+void NBodySimulation<NDIM, T>::kick_species_extras(const Step & s,
+                                                   FFTWGrid<NDIM> & density,
+                                                   std::array<FFTWGrid<NDIM>, NDIM> & force) {
+    if (cola.enabled)
+        for_each_cb_species([&](MPIParticles & particles, const SIMCODE::SpeciesInfo & info) {
+            const double extra = step_of(s, info).velocity_scale - s.velocity_scale;
+            if (extra != 0.0)
+                cola.add_on_LPT_velocity(particles, s.avel, extra);
+        });
+    if (cdm_fifth_force_separate())
+        kick_cdm_fifth_force(s, density, force);
+    if (has_neutrino_particles())
+        part_neutrinos.update_weights();
 }
 
 /// The rest of a step after the (PM) kick: COLA kick-drift, lightcone and drift
@@ -430,7 +523,8 @@ void NBodySimulation<NDIM, T>::drift_and_lightcone(const Step & s) {
 /// The kick with force interlacing: the force is computed for force_interlacing_order copies of the particles
 /// shifted by a fraction of a cell relative to the grid (see FML::INTERPOLATION::generate_interlacing_shifts),
 /// interpolated to the shifted particles and averaged. This cancels the leading aliasing terms of both the
-/// density assignment and the force interpolation
+/// density assignment and the force interpolation. All the species (CDM and baryons, neutrino particles) are
+/// shifted together: the density field of each shift is that of all the matter
 template <int NDIM, class T>
 void NBodySimulation<NDIM, T>::kick_with_interlaced_force(const Step & s) {
     const auto & sim = params.simulation;
@@ -445,65 +539,83 @@ void NBodySimulation<NDIM, T>::kick_with_interlaced_force(const Step & s) {
     const bool y_split = not domain.is_slab() and domain.pencil_py() > 1;
     const int wrap_type = FML::NTasks == 1 ? 1 : (y_split ? 3 : 2);
 
-    auto * p = part.get_particles_ptr();
-    const size_t npart = part.get_npart();
-    std::array<std::vector<FML::GRID::FloatType>, NDIM> force_sum;
-    for (auto & f : force_sum)
-        f.assign(npart, 0.0);
-    // The positions are restored exactly after each shift (shifting back changes them in the last digit)
-    const auto saved_pos = FML::PARTICLE::save_particle_positions<T, NDIM>(p, npart);
+    // The force summed over the shifts and the unshifted positions of each species (in the order of
+    // for_each_species; the positions are restored exactly after each shift, shifting back changes them in the last
+    // digit. Stored as double, which holds the float or double positions exactly)
+    std::vector<std::array<std::vector<FML::GRID::FloatType>, NDIM>> force_sum;
+    std::vector<std::vector<double>> saved_pos;
+    for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo &) {
+        using P = std::remove_reference_t<decltype(*particles.get_particles_ptr())>;
+        const auto saved =
+            FML::PARTICLE::save_particle_positions<P, NDIM>(particles.get_particles_ptr(), particles.get_npart());
+        saved_pos.emplace_back(saved.begin(), saved.end());
+        force_sum.emplace_back();
+        for (auto & f : force_sum.back())
+            f.assign(particles.get_npart(), 0.0);
+    });
+
     for (auto & shift : shifts) {
-        FML::PARTICLE::shift_particles<T, NDIM>(p, npart, shift, +1.0, wrap_type);
+        for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo &) {
+            using P = std::remove_reference_t<decltype(*particles.get_particles_ptr())>;
+            FML::PARTICLE::shift_particles<P, NDIM>(
+                particles.get_particles_ptr(), particles.get_npart(), shift, +1.0, wrap_type);
+        });
         density_shift = shift;
 
         FFTWGrid<NDIM> & density_grid_fourier =
             pm_density_workspace(force.nmesh, nleftright.first, nleftright.second + 1);
         timer.StartTiming("ComputeDensityField");
         compute_density_field_fourier(density_grid_fourier, s.apos);
+        if (scaledependent_kick)
+            scaledependent_kick->apply(density_grid_fourier, s, params.simulation.boxsize);
         timer.EndTiming("ComputeDensityField");
 
         timer.StartTiming("ComputeForce");
         std::array<FFTWGrid<NDIM>, NDIM> & force_real = pm_force_grids;
-        grav->compute_force_for_step(s.apos,
-                                     grav->H0_hmpc * sim.boxsize,
-                                     density_grid_fourier,
-                                     force.density_assignment_method,
-                                     force_real,
-                                     force_options,
-                                     force.short_range);
+        grav->compute_force(s.apos,
+                            grav->H0_hmpc * sim.boxsize,
+                            density_grid_fourier,
+                            force.density_assignment_method,
+                            force_real,
+                            force_options);
         timer.EndTiming("ComputeForce");
 
         timer.StartTiming("Kick");
         for (int idim = 0; idim < NDIM; idim++)
             force_real[idim].communicate_boundaries();
         const double norm = 1.0 / double(shifts.size());
-        auto add_force = [&](size_t i, const std::array<FML::GRID::FloatType, NDIM> & f) {
-            for (int idim = 0; idim < NDIM; idim++)
-                force_sum[idim][i] += f[idim] * norm;
-            return 0.0;
-        };
-        FML::INTERPOLATION::interpolate_grid_vector_to_particle_positions_apply<NDIM, T>(
-            force_real,
-            p,
-            npart,
-            force.density_assignment_method,
-            add_force);
+        size_t ispecies = 0;
+        for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo &) {
+            using P = std::remove_reference_t<decltype(*particles.get_particles_ptr())>;
+            auto & fsum = force_sum[ispecies];
+            auto add_force = [&](size_t i, const std::array<FML::GRID::FloatType, NDIM> & f) {
+                for (int idim = 0; idim < NDIM; idim++)
+                    fsum[idim][i] += f[idim] * norm;
+                return 0.0;
+            };
+            FML::INTERPOLATION::interpolate_grid_vector_to_particle_positions_apply<NDIM, P>(
+                force_real,
+                particles.get_particles_ptr(),
+                particles.get_npart(),
+                force.density_assignment_method,
+                add_force);
+            FML::PARTICLE::restore_particle_positions<P, NDIM>(
+                particles.get_particles_ptr(), particles.get_npart(), saved_pos[ispecies]);
+            ispecies++;
+        });
         timer.EndTiming("Kick");
-
-        FML::PARTICLE::restore_particle_positions<T, NDIM>(p, npart, saved_pos);
     }
     density_shift = {};
 
-    // Kick: v -> velocity_scale * v - F dt
-#ifdef USE_OMP
-#pragma omp parallel for
-#endif
-    for (size_t i = 0; i < npart; i++) {
-        auto * vel = FML::PARTICLE::GetVel(p[i]);
-        for (int idim = 0; idim < NDIM; idim++)
-            vel[idim] = vel[idim] * s.velocity_scale - force_sum[idim][i] * s.delta_time_kick;
-    }
-    kick_short_range_force(s);
+    // Kick: v -> velocity_scale * v - F dt (each species with its own step)
+    size_t ispecies = 0;
+    for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo & info) {
+        const Step & si = step_of(s, info);
+        SIMCODE::kick_particles_with_force<NDIM>(
+            particles, info, force_sum[ispecies], s.apos, si.delta_time_kick, si.velocity_scale, sim.boxsize);
+        ispecies++;
+    });
+    kick_species_extras(s, pm_density_workspace(force.nmesh, nleftright.first, nleftright.second + 1), pm_force_grids);
 }
 
 /// Do all the on the fly analysis that is turned on and write the output

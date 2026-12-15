@@ -136,6 +136,29 @@ The relevant code is [FieldLevelBAO.h](../FieldLevelBAO.h),
   and measure allocation, time and peak RSS before claiming improvements.
   One model instance contains mutable FFT scratch: concurrent chains need
   separate instances/workspaces. No speedup was measured in the review.
+  Progress (22 November 2026): particle assignment no longer routes owned mesh
+  nodes through a hash map and a sort; only nodes owned by other ranks are
+  exchanged, and slab/serial ownership is a key-range test. Predictions and
+  gradients are bitwise unchanged (A/B on 1/2/4 slab ranks); one 2LPT
+  posterior evaluation is 2.3-2.4x faster (32^3/64^3: 0.25 -> 0.11 s; 64^3/128^3:
+  2.16 -> 0.90 s, serial). A row-wise (z-contiguous) deposition and reverse for
+  the LPT model, register accumulators and one shared exp/sqrt per kernel tap then
+  bring the total to 3.4-3.7x (32^3/64^3: 0.25 -> 0.075 s; 48^3/96^3: 0.89 -> 0.29 s;
+  64^3/128^3: 2.30 -> 0.62 s), still bitwise unchanged on 1/2/4 ranks. What remains
+  is the 343-point stencil arithmetic in a fixed summation order; regrouping the
+  products would save more but changes results at round-off. The PM model still
+  uses per-node assignment (8/27-point stencils). Per-call workspace allocation is
+  unchanged.
+  Further (22 November 2026, later): the LPT deposition and reverse now use
+  separable tensor-product sums (two products per node). Results change at
+  round-off (field gradient 2e-16 of its scale, scalars <4e-14 relative), so LPT,
+  Eulerian and serial-Model checkpoint identities are versioned. 64^3/128^3:
+  0.62 -> 0.53 s; 4.2x against the start of the audit. What remains is the reverse
+  pass's memory reads, the 3x(width+1) exponentials per particle and pass, and the
+  row scatter; caching taps between passes would need ~400 bytes per particle.
+  Workspace allocation was measured by disabling glibc's mmap path: no resolvable
+  difference at 32^3 or 64^3 (run-to-run noise ~10%), so no reuse rework was done. Full serial and MPI (1/2/4 ranks, slab and pencil) test
+  suites pass.
 
 ## Resolved diagnostics issue
 
@@ -440,3 +463,44 @@ divergences. Corrected maximum Rhat is 1.023: this short probe does not pass eve
 production mixing gate or establish marginal-sigma8/full-field calibration.
 No extra draws or retuning were used. Next: a declared longer joint field/scalar
 pilot and numerical/scientific posterior validation.
+
+
+## Code audit (22 November 2026)
+
+Library headers were reviewed; physics conventions, adjoints, normalizations
+and samplers checked by reading were found correct. Resolved in this change:
+
+- [x] **FL-8: Options MAP bypassed the posterior metric.** `map(posterior, ..., MAPOptions)`
+  called `model.apply_field_metric`, which `DistributedEulerianLPTModelT` lacks (compile
+  error) and which ignores the posterior noise policy. It now uses
+  `posterior.apply_field_metric`, like the legacy `map()` and HMC. Default-policy
+  models are numerically unchanged.
+- [x] **FL-9: Generic field metric ignored the posterior noise.** Linear, LPT and the serial
+  `Model` read the noise from the last scalar even with `GaussianNoise::fixed_power`, a
+  non-last noise index or a different likelihood volume (the FL-7 defect, there fixed
+  only for the Eulerian model). Those posteriors now pass the actual noise. Sampling was
+  valid before; only the mass/preconditioner was wrong. The default policy keeps the
+  exact historical call; checkpoint identities of non-default policies on these models
+  are versioned, so their older checkpoints are rejected on restart.
+- [x] **FL-10: Checkpoint generations were never removed.** Each save wrote a full new
+  generation and kept all old ones. Saves now keep the current and the superseded
+  generation (`keep_previous_generations` keeps all).
+
+Open, not changed here:
+
+- FL-11: with fixed noise (and for the Poisson survey likelihood) the linear/LPT models
+  still carry `log_noise_power` as a sampled, prior-only scalar. Removing it changes
+  parameter layouts and checkpoint identities.
+
+Resolved later on 22 November 2026:
+
+- [x] FL-12: the serial `Model` now wraps `DistributedLinearModel`/`DistributedLPTModel`
+  (`SerialModel.h`); the FieldLevelBAO-engine version moved to the test-only
+  `tests/ReferenceModel.h`, which the serial/distributed agreement tests now use as an
+  independent reference. The copied `Execution<>` controls and HMC momentum code of four
+  forwards share `DETAIL::DistributedExecution`. The BAO prototype (`FieldLevelBAO.h`)
+  keeps its own engine for its own sampler, tests and examples.
+- [x] FL-13: the survey round-trip Hermitian check runs on the first prediction
+  (`validate_every_prediction(true)` restores every call); `PeriodicCatalog` reports
+  `weighted_rows` and bases `number_density` on positive weights; the misleading
+  indentation in `test_particle_mesh_observation.cpp` is fixed.

@@ -33,7 +33,7 @@
 #include "NeutrinoParticles.h"
 #include "Particles.h"
 #include "SimulationParameters.h"
-#include "ShortRangeForce.h"
+#include "ScaleDependentKick.h"
 #include "Species.h"
 #include "SpeciesTimeStepping.h"
 #include "TimeStepping.h"
@@ -134,6 +134,10 @@ class NBodySimulation {
     bool early_force{false}; // current_force are the early-time settings
     FML::NBODY::ForceOptions force_options;
     void set_force_settings_for_step(double a);
+    /// The lattice-calibrated Green's functions (force_lattice_greens_function), one per force configuration used
+    /// (the early-time settings can differ); freed once the run is past force_lattice_greens_until_redshift
+    std::map<std::string, std::unique_ptr<FML::NBODY::LatticeGreensFunction>> lattice_greens_cache;
+    const FML::NBODY::LatticeGreensFunction * lattice_greens_for_current_force();
 
     /// The linear N-body gauge source (if force_nbody_gauge)
     std::shared_ptr<SIMCODE::NBodyGaugeSource> nbody_gauge;
@@ -292,15 +296,18 @@ class NBodySimulation {
         return 0.0;
     }
     /// P_NL(k) / P_linear(k) of the nonlinear predictions in the P(k) outputs at a redshift (k in h/Mpc): the
-    /// EuclidEmulator2 boost of the cosmology (LCDM, w0waCDM) and, for a gravity model with a fitted nonlinear boost
-    /// over GR (f(R) with n = 1), also that boost times the ratio of the linear P(k) of GR and of the model
-    /// ((D_GR(k, a) / D_GR(k, aini))^2 / (D(k, a) / D(k, aini))^2), i.e. P_NL = P_lin,GR B_EE2 B_model. Empty (no
-    /// prediction: the outputs repeat linear theory) without the EuclidEmulator2 boost
+    /// EuclidEmulator2 boost of the cosmology (LCDM, w0waCDM) and, for a gravity model with a nonlinear boost over GR
+    /// (f(R) with n = 1: the e-MANTIS emulator), also that boost times the ratio of the linear P(k) of GR and of the
+    /// model ((D_GR(k, a) / D_GR(k, aini))^2 / (D(k, a) / D(k, aini))^2), i.e. P_NL = P_lin,GR B_EE2 B_model. Empty
+    /// (no prediction: the outputs repeat linear theory) without the EuclidEmulator2 boost, or where the model's boost
+    /// is not available
     std::function<double(double)> nonlinear_over_linear_prediction(double redshift) const {
         auto ee2 = std::make_shared<Spline>(cosmo->get_nonlinear_matter_power_spectrum_boost(redshift));
         if (not *ee2)
             return {};
         auto boost = grav->nonlinear_boost_over_GR(redshift);
+        if (grav_gr and not boost)
+            return {}; // a model with a boost over GR, but not at this redshift (e-MANTIS f(R): z > 3)
         if (not boost or not grav_gr)
             return [ee2](double k) { return (*ee2)(k); };
         const double a = 1.0 / (1.0 + redshift), aini = 1.0 / (1.0 + params.ic.initial_redshift);
@@ -360,8 +367,14 @@ class NBodySimulation {
     bool cola_frame_growth_differs() const;
     std::function<double(double)> ic_velocity_norm_1LPT_of_kBox(double fac);
     std::function<double(double)> ic_velocity_norm_2LPT_of_kBox(double fac) const;
+    /// The LPT options of the initial conditions: dealiasing (ic_LPT_dealiasing) and the growth factors of the model
+    FML::NBODY::LPTInitialConditionsOptions lpt_ic_options() const;
+    /// The 2LPT potential of delta (zini) with lpt_ic_options (for the COLA frame)
+    void compute_2LPT_potential_ic(const FFTWGrid<NDIM> & delta_fourier, FFTWGrid<NDIM> & phi_2LPT) const;
     void store_cola_potentials(const FFTWGrid<NDIM> & delta_cb_fourier, FFTWGrid<NDIM> * phi_2LPT_ini_fourier);
     void apply_lattice_offset();
+    /// The offset of the initial particle lattice from the force grid nodes (units of the force cell)
+    double lattice_offset_in_force_cells() const;
     void read_ic();
     void setup_nbody_gauge();
 
@@ -376,11 +389,13 @@ class NBodySimulation {
         const auto it = species_steps.find(info.species);
         return it == species_steps.end() ? s : it->second;
     }
-    void kick_short_range_force(const Step & s);
+    void kick_species_extras(const Step & s, FFTWGrid<NDIM> & density, std::array<FFTWGrid<NDIM>, NDIM> & force);
     /// Coupled quintessence with CDM and baryon particles: the fifth force of the CDM on the CDM
     bool cdm_fifth_force_separate() const { return grav->has_cdm_fifth_force() and has_baryons(); }
     void kick_cdm_fifth_force(const Step & s, FFTWGrid<NDIM> & density, std::array<FFTWGrid<NDIM>, NDIM> & force);
     void step(const Step & s);
+    /// timestep_scaledependent_kick (FastPM): the kick factor per k (nullptr if off)
+    std::unique_ptr<SIMCODE::ScaleDependentKick<NDIM>> scaledependent_kick;
     /// Interacting dark energy: the masses of the CDM (or CDM+baryon) particles at a (SimulationIDE.h)
     void update_ide_masses(double a);
     double ide_masses_a{-1.0}; // the scale factor of the last update
@@ -393,9 +408,13 @@ class NBodySimulation {
                                      const SIMCODE::ForceSettings & force,
                                      bool bin_pofk = true);
     void store_initial_density_field(const FFTWGrid<NDIM> & density_grid_fourier, double a);
+    void store_initial_density_field_from_particles(double a);
+    /// The largest dlog(a) of a step at z > 50 with the N-body gauge source before the code warns
+    static constexpr double max_dloga_nbody_gauge = 0.25;
     void add_nbody_gauge_source(FFTWGrid<NDIM> & density_grid_fourier, double a);
     void add_neutrino_particles(FFTWGrid<NDIM> & density_grid_fourier, double a);
     void add_linear_neutrinos(FFTWGrid<NDIM> & density_grid_fourier, double a);
+    void add_supereasy_neutrinos(FFTWGrid<NDIM> & density_grid_fourier, double a);
     const FFTWGrid<NDIM> & initial_density_in_particle_frame() {
         return initial_density_field.in_particle_frame(early_force, density_shift);
     }

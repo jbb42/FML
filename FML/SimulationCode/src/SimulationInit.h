@@ -14,17 +14,6 @@ void NBodySimulation<NDIM, T>::read_parameters(const ParameterMap & param, const
     // Coupled quintessence with CDM and baryon particles: the PM force is gravity alone and the CDM gets the fifth
     // force of the CDM in a second kick (kick_cdm_fifth_force)
     grav->set_cdm_coupling_in_force(not cdm_fifth_force_separate());
-    // Library callers can construct the simulation without Main.cpp's model checks.
-    if (params.force.short_range.enabled) {
-        params.validate();
-        if (cosmo->get_OmegaMNu() != 0.0 || SIMCODE::get_parameter<bool>(param, "force_use_finite_difference_force"))
-            throw std::invalid_argument(
-                "Short-range integration currently excludes massive neutrinos and finite-difference forces");
-        grav->validate_short_range_support();
-        grav->short_range_interaction(params.ic.a_initial());
-        if (!FML::PARTICLE::has_get_id<T>())
-            throw std::invalid_argument("Short-range integration requires particle IDs");
-    }
 
     // We cannot use COLA if the particle type is not compatible with it
     if (params.simulation.use_cola and not FML::PARTICLE::has_get_D_1LPT<T>()) {
@@ -72,6 +61,18 @@ void NBodySimulation<NDIM, T>::read_parameters(const ParameterMap & param, const
     cola.aini = params.ic.a_initial();
     cola.H0Box = grav->H0_hmpc * params.simulation.boxsize;
     cola.grav = grav;
+    // Scale-independent COLA uses the k = 0 growth for the frame. While massive neutrinos are relativistic it differs
+    // from that of the modes in the box by 5-10% (radiation era, horizon crossing, neutrino free streaming), and a
+    // few steps cannot correct it (one step from z = 1000 with 0.1 eV: +5% to +14% in P(k); converged with ~40)
+    const auto cosmo_cola = grav->get_cosmo();
+    if (FML::ThisTask == 0 and cola.enabled and not cola.scaledependent and grav->is_growth_scaledependent() and
+        cosmo_cola->get_fMNu() > 0.0 and
+        cosmo_cola->get_neutrino_mean_energy_factor(cola.aini) > SIMCODE::neutrino_relativistic_energy_factor)
+        std::cout << "WARNING: scale-independent COLA (simulation_use_scaledependent_cola = false) with massive "
+                     "neutrinos that are relativistic at zini (<E/m> = "
+                  << cosmo_cola->get_neutrino_mean_energy_factor(cola.aini)
+                  << "): the frame has the k = 0 growth, which differs from that of the modes in the box; it needs "
+                     "many steps. Use scale-dependent COLA or start later\n";
 }
 
 //=============================================================================
@@ -330,6 +331,32 @@ SimulationGrid<NDIM> NBodySimulation<NDIM, T>::make_initial_density_field() {
         });
     }
 
+    // N-GenIC / 2LPTic Nsample: they draw the random numbers of all the modes of the Nmesh grid (so the phases depend
+    // on Nmesh) but only keep the modes with all |k_i| <= Nsample/2
+    if (ic.ngenic_nsample > 0) {
+        const int nmax = ic.ngenic_nsample / 2;
+        const int nmesh = delta_ini_fourier.get_nmesh();
+#ifdef USE_OMP
+#pragma omp parallel for
+#endif
+        for (FML::IndexIntType irow = 0; irow < delta_ini_fourier.get_local_nrows_fourier(); irow++) {
+            for (auto && fourier_index : delta_ini_fourier.get_fourier_range_of_rows(irow, irow + 1)) {
+                auto coord = delta_ini_fourier.get_fourier_coord_from_index(fourier_index);
+                bool keep = true;
+                for (int idim = 0; idim < NDIM; idim++) {
+                    int n = int(coord[idim]);
+                    if (idim == 0)
+                        n += int(delta_ini_fourier.get_local_x_start());
+                    if (n > nmesh / 2)
+                        n -= nmesh;
+                    keep = keep and std::abs(n) <= nmax;
+                }
+                if (not keep)
+                    delta_ini_fourier.set_fourier_from_index(fourier_index, 0.0);
+            }
+        }
+    }
+
     // Reverse the phases? For doing pair-fixed simulations
     if (ic.reverse_phases) {
         FML::RANDOM::GAUSSIAN::reverse_phases<NDIM>(delta_ini_fourier);
@@ -438,6 +465,66 @@ std::function<double(double)> NBodySimulation<NDIM, T>::ic_velocity_norm_2LPT_of
     };
 }
 
+/// The LPT options of the initial conditions. The library makes the 2LPT and 3LPT potentials with the Einstein-de
+/// Sitter growth factors, D2 = -3/7 D1^2, D3a = -1/3 D1^3, D3b = 5/21 D1^3. The model's at zini differ: in the
+/// radiation era D2 / D1^2 = -0.25, at z = 49 by ~0.1%, and with scale-dependent growth with k. The displacements,
+/// the velocities and the COLA frame (which grows the 2LPT field as D2(a) / D2(zini)) then disagree with the growth
+/// factors of the simulation: from z = 1e7 the frame's 2LPT was 1.7x too large. The factors D_n(k, zini) / D_n^EdS
+/// make them agree
+template <int NDIM, class T>
+FML::NBODY::LPTInitialConditionsOptions NBodySimulation<NDIM, T>::lpt_ic_options() const {
+    FML::NBODY::LPTInitialConditionsOptions options;
+    options.dealiasing = params.ic.LPT_dealiasing ? FML::COSMOLOGY::LPT::Dealiasing::Padding :
+                                                    FML::COSMOLOGY::LPT::Dealiasing::None;
+    const double aini = params.ic.a_initial();
+    const double boxsize = params.simulation.boxsize;
+    auto g = grav_ic;
+    const bool scaledependent = g->is_growth_scaledependent();
+    auto koverH0 = [g, boxsize, scaledependent](double kBox) {
+        return scaledependent ? kBox / boxsize / g->H0_hmpc : 0.0;
+    };
+    options.potential_norm_2LPT_of_kBox = [g, aini, koverH0](double kBox) {
+        const double k = koverH0(kBox), D1 = g->get_D_1LPT(aini, k);
+        return g->get_D_2LPT(aini, k) / (-3.0 / 7.0 * D1 * D1);
+    };
+    options.potential_norm_3LPTa_of_kBox = [g, aini, koverH0](double kBox) {
+        const double k = koverH0(kBox), D1 = g->get_D_1LPT(aini, k);
+        return g->get_D_3LPTa(aini, k) / (-1.0 / 3.0 * D1 * D1 * D1);
+    };
+    options.potential_norm_3LPTb_of_kBox = [g, aini, koverH0](double kBox) {
+        const double k = koverH0(kBox), D1 = g->get_D_1LPT(aini, k);
+        return g->get_D_3LPTb(aini, k) / (5.0 / 21.0 * D1 * D1 * D1);
+    };
+    if (FML::ThisTask == 0 and params.ic.LPT_order >= 2)
+        std::cout << "# LPT growth at zini relative to Einstein-de Sitter: D2 / (-3/7 D1^2) = "
+                  << options.potential_norm_2LPT_of_kBox(0.0) << " (large scales)"
+                  << (scaledependent ? ", " + std::to_string(options.potential_norm_2LPT_of_kBox(boxsize)) +
+                                           " (k = 1 h/Mpc)" :
+                                       std::string(""))
+                  << (params.ic.LPT_order >= 3 ?
+                          "; D3a: " + std::to_string(options.potential_norm_3LPTa_of_kBox(0.0)) +
+                              ", D3b: " + std::to_string(options.potential_norm_3LPTb_of_kBox(0.0)) :
+                          std::string(""))
+                  << (params.ic.LPT_dealiasing ? "; dealiased (padding)" : "") << "\n";
+    return options;
+}
+
+template <int NDIM, class T>
+void NBodySimulation<NDIM, T>::compute_2LPT_potential_ic(const FFTWGrid<NDIM> & delta_fourier,
+                                                         FFTWGrid<NDIM> & phi_2LPT) const {
+    const auto options = lpt_ic_options();
+    FML::COSMOLOGY::LPT::compute_2LPT_potential_fourier(delta_fourier, phi_2LPT, options.dealiasing);
+    const double boxsize = params.simulation.boxsize;
+    (void)boxsize;
+    FML::GRID::for_each_fourier_mode<NDIM>(phi_2LPT, [&](size_t fourier_index, double kmag) {
+        if (kmag == 0.0)
+            return;
+        phi_2LPT.set_fourier_from_index(fourier_index,
+                                        phi_2LPT.get_fourier_from_index(fourier_index) *
+                                            FML::GRID::FloatType(options.potential_norm_2LPT_of_kBox(kmag)));
+    });
+}
+
 /// The scale-dependent 1LPT velocity norm of one species (nullptr if it is that of k = 0). With COLA the velocities
 /// it gives are relative to the COLA frame.
 /// N-body gauge: the growth rate (and so the 1LPT velocity) is scale-dependent on large scales; we take it from the
@@ -528,7 +615,7 @@ void NBodySimulation<NDIM, T>::store_cola_potentials(const FFTWGrid<NDIM> & delt
         if (phi_2LPT_ini_fourier)
             cola.phi_2LPT_ini_fourier = std::move(*phi_2LPT_ini_fourier);
         else
-            FML::COSMOLOGY::LPT::compute_2LPT_potential_fourier(delta_cb_fourier, cola.phi_2LPT_ini_fourier);
+            compute_2LPT_potential_ic(delta_cb_fourier, cola.phi_2LPT_ini_fourier);
         cola.phi_2LPT_ini_fourier.add_memory_label("phi_2LPT(k,zini)");
     }
 }
@@ -583,7 +670,8 @@ void NBodySimulation<NDIM, T>::generate_initial_conditions_one_species(const FFT
                                                 nullptr,
                                                 nullptr,
                                                 nullptr,
-                                                velocity_norm_2LPT_of_kBox);
+                                                velocity_norm_2LPT_of_kBox,
+                                                lpt_ic_options());
 
     store_cola_potentials(delta_cb_fourier, store_2LPT ? &phi_nLPT_potentials[0] : nullptr);
 }
@@ -593,18 +681,21 @@ void NBodySimulation<NDIM, T>::generate_initial_conditions_one_species(const FFT
 /// (a rectified response) and this gives large spurious forces.
 /// This is a uniform translation of all the particles (all species) so it does not change the physics
 template <int NDIM, class T>
+double NBodySimulation<NDIM, T>::lattice_offset_in_force_cells() const {
+    return SIMCODE::lattice_offset_in_force_cells(params.ic, params.force.nmesh, params.particle.Npart_1D);
+}
+
+template <int NDIM, class T>
 void NBodySimulation<NDIM, T>::apply_lattice_offset() {
-    const auto & ic = params.ic;
-    const bool offset_lattice = ic.lattice_offset == "half_force_cell" or
-                                (ic.lattice_offset == "fiducial" and params.force.nmesh > params.particle.Npart_1D);
-    if (not offset_lattice)
+    const double offset_cells = lattice_offset_in_force_cells();
+    if (offset_cells == 0.0)
         return;
-    const double shift = 0.5 / double(params.force.nmesh);
+    const double shift = offset_cells / double(params.force.nmesh);
     // Scale-dependent COLA interpolates its LPT potentials (of the lattice before the offset) at q - shift
     cola.lattice_offset = shift;
     if (FML::ThisTask == 0)
-        std::cout << "Offsetting the particle lattice by half a force grid cell (" << shift * params.simulation.boxsize
-                  << " Mpc/h) in each direction\n";
+        std::cout << "Offsetting the particle lattice by " << offset_cells << " force grid cell ("
+                  << shift * params.simulation.boxsize << " Mpc/h) in each direction\n";
     for_each_species([&](auto & particles, const SIMCODE::SpeciesInfo &) {
         using P = std::remove_reference_t<decltype(*particles.get_particles_ptr())>;
         for (auto & p : particles) {
@@ -733,7 +824,8 @@ void NBodySimulation<NDIM, T>::generate_initial_conditions_two_species(const FFT
                                                             info.id_offset,
                                                             cola.enabled,
                                                             mass_contrast,
-                                                            velocity_norm_2LPT);
+                                                            velocity_norm_2LPT,
+                                                            lpt_ic_options());
     };
     make_species(part, cdm, splines.ratio_cdm, splines.f_cdm, &eps_today.first, 0.0);
     const double baryon_shift = params.particle.baryon_lattice == "offset" ? 0.5 / double(baryon.Npart_1D) : 0.0;
@@ -760,7 +852,7 @@ void NBodySimulation<NDIM, T>::generate_initial_conditions_two_species(const FFT
                 sp.phi_1LPT_ini_fourier.add_memory_label("phi_1LPT(k,zini) baryons");
             }
             if (cola.phi_2LPT_ini_fourier) {
-                FML::COSMOLOGY::LPT::compute_2LPT_potential_fourier(delta_shifted, sp.phi_2LPT_ini_fourier);
+                compute_2LPT_potential_ic(delta_shifted, sp.phi_2LPT_ini_fourier);
                 sp.phi_2LPT_ini_fourier.add_memory_label("phi_2LPT(k,zini) baryons");
             }
             cola.shifted_species.push_back(std::move(sp));

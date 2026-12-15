@@ -8,6 +8,12 @@
 #include <vector>
 
 //=====================================================================================================================
+/// Scientific framework and comparison implementation:
+/// https://arxiv.org/abs/1812.05594; https://arxiv.org/abs/2005.12184;
+/// https://arxiv.org/abs/2105.12114; https://arxiv.org/abs/2210.01094 (ReACT v2).
+/// Upstream: https://github.com/nebblu/ACTio-ReACTio (reference fixtures pin a36dda02).
+/// FML is a native implementation; agreement with those fixtures is not a new simulation calibration.
+/// Coupled-dark-matter extensions and their limits: FML/HaloModel/README.md.
 ///
 /// The halo-model reaction R(k) at one redshift (Cataneo et al. 2019, arXiv:1812.05594; Bose et al. 2020,
 /// arXiv:2005.12184; massive neutrinos: Bose et al. 2021, arXiv:2105.12114): the ratio of the nonlinear P(k) of a
@@ -78,6 +84,17 @@ namespace FML {
                     double OmegaNu{0.0}; ///< Massive neutrinos today
                     /// The target background E(x) = H/H0 and dlog E / dx (x = log a); empty: flat LCDM with OmegaM
                     Func1 Eofx{}, logEprimeofx{};
+                    /// Coupled dark matter (e.g. coupled quintessence, the Fading Dark Sector). The density parameter
+                    /// of the clustering CDM + baryons at x (empty: Omega_cb e^{-3x} / E^2), the linear (unscreened)
+                    /// G_eff/G of the CDM + baryon fluid (empty: 1) and its extra velocity friction (empty: 0), used
+                    /// by the real collapses and their linear growth
+                    Func1 OmegaCBofx{}, muofx{}, frictionofx{};
+                    /// true: sigma(M) of the real halos from the target P_cb and delta_c extrapolated with the
+                    /// target's linear growth (scale-independent G_eff); false: P_cb^LCDM and the LCDM growth (ReACT)
+                    bool target_linear{false};
+                    // The fifth force does not depend on the halo (unscreened, e.g. coupled dark matter): one collapse
+                    // per redshift instead of one per mass
+                    bool fifth_force_mass_independent{false};
                 };
 
                 /// Linear spectra at the redshift: k [h/Mpc] -> P [(Mpc/h)^3]

@@ -128,7 +128,12 @@ The argument to the kernel is how far away the point is from the cell in units o
 <header class="entry-header text-center">
   <h1 class="entry-title" id="Interlace">Grid assignment using interlacing</h1>
 </header>
-<hr/>  
+<hr/>
+
+<p>
+Interlacing goes back to Hockney &amp; Eastwood (1988); for power spectra see <a href="https://arxiv.org/abs/1512.07295" style="display: inline">Sefusatti, Crocce, Scoccimarro &amp; Couchman (2016)</a>.
+</p>
+  
 
 <p>
 Assign particles to the grid using the original particles and particles displaced by $1/2$ grid-cell and combine this to get the Fourier transform of the density field. This helps reduce aliasing and is useful for computing correlation functions in Fourier space from particles. NB: this method does not deconvolve the window function used for the density assignment so you will have to call deconvolve_window_function_fourier (see next section) if you want to do this:
@@ -217,5 +222,5 @@ with the spreading, FFT, and deconvolution method described by <a href="https://
 FML::INTERPOLATION::particles_to_grid_any_domain(particles, grid, "CIC");
 </pre>
 <p>
-The result equals that of <tt>particles_to_grid</tt> up to the order of the floating-point sums (tested to $10^{-15}$ relative on slabs and every pencil layout, 1&ndash;4 tasks), is deterministic with OpenMP, and the memory of the patch is bounded (a non-compact domain is done in several passes). <tt>deposit_to_partitioned_mesh</tt> does the same for any box decomposition of a mesh, with a callback per cell.
+The result equals that of <tt>particles_to_grid</tt> up to the order of the floating-point sums (tested to $10^{-15}$ relative on slabs and every pencil layout, 1&ndash;4 tasks), is deterministic with OpenMP, and the memory of the patch is bounded (a non-compact domain is done in several passes). <tt>deposit_to_partitioned_mesh</tt> does the same for any box decomposition of a mesh, with a callback per cell. The inverse, <tt>interpolate_grids_to_particles_any_domain</tt>, gathers the cells the particles' stencils touch from their owners, and <tt>particles_to_fourier_grid_any_domain</tt> adds the Fourier transform and interlacing. P(k) of particles (<tt>compute_power_spectrum</tt> with the domain of the particles, the multipoles of <tt>MPIParticles</tt>) and the N-body step <tt>KickDriftKickNBodyStep</tt> use them when the particles are not on the partition of the grid (<tt>FML::same_partition(part.get_domain(), grid.decomposition())</tt>), with the same results to round-off.
 </p>

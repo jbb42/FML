@@ -447,6 +447,10 @@ if gravity_model_fofr_exact_solution or gravity_model_symmetron_exact_solution o
   end
   -- ...and above it use the linear fifth force (linear) or none (GR)
   multigrid_force_before_start = "linear"
+  -- DGP, CubicGalileon, Horndeski: the stencil of the mixed derivatives in the nonlinear term. standard: the wide
+  -- central differences of ECOSMOG (gives a constant 0.2-0.6% suppression of P(k) on the largest scales, a
+  -- discretisation artefact); plaquette: an exact total derivative on the lattice like the continuum term
+  multigrid_dgp_cross_stencil = "standard"
 end
 
 ------------------------------------------------------------
@@ -508,6 +512,11 @@ timestep_scalefactor_spacing = "linear"
 if timestep_scalefactor_spacing == "powerlaw" then
   timestep_spacing_power = 1.0
 end
+-- Experimental, FastPM: a kick factor per k so that a scale-dependent linear growth D(k, a) (G_eff(k, a), massive
+-- neutrinos) is followed exactly for any step size (see src/ScaleDependentKick.h)
+if timestep_method == "FastPM" then
+  timestep_scaledependent_kick = false
+end
 
 ------------------------------------------------------------
 -- Initial conditions
@@ -528,14 +537,21 @@ ic_reverse_phases = false
 ic_random_field_type = "gaussian"
 -- The grid-size used to generate the IC
 ic_nmesh = particle_Npart_1D
+-- N-GenIC / 2LPTic Nsample: keep only the modes with all |k_i| <= Nsample/2 (a cube in k-space, their SphereMode = 0).
+-- With ic_nmesh = their Nmesh, the ngenic backend, GSL and the same seed this gives their IC also when Nmesh > Nsample.
+-- 0: keep all the modes of the ic_nmesh grid
+ic_ngenic_nsample = 0
 -- Offset of the particle lattice from the force grid nodes: fiducial (half a force-grid cell if
--- force_nmesh > particle_Npart_1D, see EVOLUTION.md), none, half_force_cell
+-- force_nmesh > particle_Npart_1D, see EVOLUTION.md), none, half_force_cell, quarter_force_cell
 ic_lattice_offset = "fiducial"
 -- For MG: input LCDM P(k) and use GR to scale back and ensure same IC as for LCDM
 -- ONLY use this if you don't have the P(k) for the MG model or if you want to consider PMG/PLCDM run with same IC at high z
 ic_use_gravity_model_GR = false
 -- The LPT order to use for the IC
 ic_LPT_order = 2
+-- Dealias the 2LPT/3LPT sources (computed on a 3N/2 or 2N mesh; (3/2)^3 or 8x the memory of an IC grid while
+-- the IC are made)
+ic_LPT_dealiasing = false
 -- The type of input: 
 -- powerspectrum    (file with [k (h/Mpc), P(k) (Mpc/h)^3])
 -- transferfunction (file with [k (h/Mpc), T(k) Mpc^2])
@@ -614,7 +630,7 @@ end
 ------------------------------------------------------------
 -- Grid to use for computing PM forces
 force_nmesh = 128
--- Density assignment method: NGP, CIC, TSC, PCS, PQS
+-- Density assignment method: CIC, TSC, PCS, PQS (not NGP, see EVOLUTION.md)
 force_density_assignment_method = "CIC"
 -- The kernel to use for D^2 when solving the Poisson equation
 -- Options: (fiducial = continuous, discrete_2pt, discrete_4pt)
@@ -639,6 +655,15 @@ force_interpolation_method = "fiducial"
 -- of the assignment window W(k)^2 (only stable with interlacing). See EVOLUTION.md
 force_interlacing_order = 1
 force_deconvolve_window = false
+-- Experimental: the lattice-calibrated Green's function, which makes the linear force exact while the particles
+-- are close to the initial lattice (no extra cost; needs force_nmesh = integer x particle_Npart_1D and no CIC
+-- copy of the lattice on the grid nodes). -1 = fiducial for the taper and the cap. See EVOLUTION.md
+force_lattice_greens_function = false
+if force_lattice_greens_function then
+  force_lattice_greens_until_redshift = -1.0
+  force_lattice_greens_taper_kmin = -1.0
+  force_lattice_greens_cap = -1.0
+end
 -- Experimental: a more accurate force at early times (nufft or interlaced) for z > force_early_until_redshift
 -- (only for force_nmesh = particle_Npart_1D). See EVOLUTION.md
 force_early_method = "none"
@@ -658,6 +683,11 @@ force_nufft_epsilon = 1e-5
 -- Requires: ic_type_of_input = camb, class, internal or tables above (we need all T(k,z)); not used without
 -- massive neutrinos
 force_linear_massive_neutrinos = true
+-- Or: massive neutrinos from the SuperEasy linear response (Chen, Upadhye & Wong 2021, arXiv:2011.12504):
+-- delta_m(k) = R(k, a) delta_cb(k) in the Poisson equation and in the growth factors. Needs no transfer functions
+-- (works with ic_type_of_input = powerspectrum). Only one of the massive neutrino options can be on
+-- (set force_linear_massive_neutrinos = false to use it)
+force_supereasy_massive_neutrinos = false
 -- Source the Poisson equation with the energy density of the massive neutrinos instead of their mass
 -- density (f_nu <E/m>(a) delta_nu; matters at high redshift for light neutrinos)
 force_neutrino_energy_density = false
@@ -681,33 +711,6 @@ end
 -- potential to compute forces instead of using Fourier transforms.
 force_use_finite_difference_force = false
 force_finite_difference_stencil_order = 4
-
-------------------------------------------------------------
--- Optional short-range gravity (common-timestep P3M / TreePM)
-------------------------------------------------------------
--- Scope: 3D unscreened gravity, Quinn N-body or Quinn/Tassev COLA (1LPT/2LPT).
--- COLA may use scale-dependent frames; enforced LPT trajectories remain excluded.
--- continuous Green/gradient kernels, assignment density/interpolation and no early
--- force switch. Requires one cold particle species, no massive neutrinos and no
--- N-body gauge source. See SHORT_RANGE.md and COLA_SHORT_RANGE.md for scope/tests.
--- GravityModel supplies the coupling and comoving range (zero means infinite range).
--- For modified gravity disable screening and any exact nonlinear solver.
-force_short_range = false
-if force_short_range then
-  -- cell: P3M cell lists; tree: monopole TreePM
-  force_short_range_backend = "cell"
-  -- Comoving Gaussian split scale in Mpc/h (example: two force-mesh cells)
-  force_short_range_split_scale = 2.0 * simulation_boxsize / force_nmesh
-  -- Comoving spline support h in Mpc/h; h = 2.8 * Plummer-equivalent epsilon
-  -- Example: 0.1 times the mean particle spacing; test force/timestep convergence
-  force_short_range_softening_support = 0.1 * simulation_boxsize / particle_Npart_1D
-  -- Truncated pair-window tolerance; not a bound on relative net-force error
-  force_short_range_cutoff_tolerance = 1e-6
-  -- Pair-kernel table points (0 evaluates the analytic kernel)
-  force_short_range_table_points = 16384
-  -- Tree only: opening angle (0 gives exact leaf sums)
-  force_short_range_opening_angle = 0.3
-end
 
 ------------------------------------------------------------
 -- Lightcone option

@@ -3,6 +3,23 @@
 By default the particles are CDM+baryons (one species, "cb") and massive neutrinos are a linearly evolved grid
 (`force_linear_massive_neutrinos`). CDM and baryons can be separate species, and the neutrinos can be particles.
 
+## The ways of including massive neutrinos
+
+| Option | The neutrinos in the force | Needs | Notes |
+| --- | --- | --- | --- |
+| `force_linear_massive_neutrinos` (on in the example `parameterfile.lua`) | Linear: delta_nu = delta_cb(k,zini) T_nu(k,z) / T_cb(k,zini) on the force grid | Transfer functions (`ic_type_of_input = camb`, `class`, `internal` or `tables`) | No extra cost. See [Neutrino masses](#neutrino-masses) |
+| `force_supereasy_massive_neutrinos` | The SuperEasy linear response, delta_nu from delta_cb at each step (Chen, Upadhye & Wong 2021) | Nothing (any `ic_type_of_input`, also `powerspectrum`) | No extra cost. P_cb within ~0.5%, P_m within ~1% of the linear neutrinos. See [SuperEasy](#supereasy-massive-neutrinos) |
+| `particle_neutrinos` | Particles with delta-f weights (Elbers et al. 2021): nonlinear neutrinos | Transfer functions, `timestep_method = Quinn`, no COLA | The cost of the neutrino particles. See [particles](#massive-neutrinos-as-particles-delta-f-method) |
+| `particle_neutrinos` with `particle_neutrino_deltaf = false` | Plain particles (no delta-f weights) | As above | Much noisier; for testing |
+| `force_nbody_gauge` | Part of the linear N-body gauge source, with the radiation and GR | `ic_type_of_input = internal` or `tables` (or `camb` with `scripts/make_nbody_gauge_transfer.py`, LCDM) | For the largest scales (k < ~0.01 h/Mpc). See [N-body gauge](#radiation-neutrinos-and-gr-the-n-body-gauge) |
+| None of these | delta_m = delta_cb: the neutrinos cluster like the CDM in the force (they are still in the background and the growth factors) | | Only for comparisons |
+
+Only one of them can be on: `force_supereasy_massive_neutrinos` is an error together with any of the others,
+`particle_neutrinos` with `force_linear_massive_neutrinos`, and with `force_nbody_gauge` the linear neutrinos are
+ignored (the source already has them). With the linear, SuperEasy and particle neutrinos,
+`force_neutrino_energy_density = true` sources the Poisson equation with the neutrino energy density instead of their
+mass density (it matters at high redshift for light neutrinos).
+
 ## CDM and baryons as separate particles
 
 By default CDM and baryons are one set of particles ("cb"). With `particle_baryons = true` they are two sets (one MPIParticles container each, `particle_Npart_1D^3` of each) with masses in the ratio Omegab / OmegaCDM. Both feel the gravity of the total CDM+baryon density delta_cb = (OmegaCDM delta_cdm + Omegab delta_b) / OmegaCB (plus linear massive neutrinos), so the baryons are collisionless (no hydrodynamics). What this gets right is the difference between baryons and CDM left over from before decoupling (the baryons lag behind the CDM and catch up). The initial conditions are made from the CDM and baryon transfer functions at zini (`ic_type_of_input = camb`, `class`, `internal` or `tables`):
@@ -115,6 +132,14 @@ between the CDM and baryon particles that start at the same point, which damps t
 builds up (CDM / baryons with Quinn: -6.01% / -1.22% with a 1x grid, -6.12% / -1.30% 2x, -5.90% / -2.62% 4x,
 -5.55% / -4.63% 8x).
 
+The same holds for a fifth force on the CDM. Fading Dark Sector c = 0, c' = 0.1 (CDM G_eff = 1 + 2 c'^2, plus the
+drag), 512^3 of each species in 512 Mpc/h, COLA 40 linear Quinn steps from z = 19, 2x TSC force grid: P_b / P_c at
+k = 0.016-0.04 h/Mpc is 0.948 / 0.957 / 0.968 at z = 2 / 1 / 0 against 0.940 / 0.941 / 0.943 from the solver, i.e. 86% /
+74% / 56% of the linear baryon-CDM split survive (LCDM: 0.994 / 0.996 / 0.998 against 0.993 / 0.995 / 0.997). Part of
+it is the loss of the relative mode carried by displacements described above. The CDM+baryon P(k) is not affected
+(one species / two species - 1 < 0.3% for k < 1 h/Mpc). TreePMCode with its partner softening (its README) keeps the
+linear split at z >= 1 and 85% of it at z = 0 (64^3 in 512 Mpc/h).
+
 Covariantised dark Thomson-like scattering (`cosmology_model = CovariantDarkScattering`, see [MODELS.md](MODELS.md)):
 as dark scattering with the drag Gamma = alpha a^3 / (Omega_c0 E) of the dark matter. The growth from z = 49 to 0
 relative to alpha = 0 (alpha = 1, w = -0.98, as arXiv:2510.12551; set up as above, k < 0.05 h/Mpc):
@@ -137,7 +162,17 @@ of the CDM growth is -9.1% / -6.2% at k = 0.008 h/Mpc, -9.0% / -8.5% at k = 0.03
 baryons agree to 1e-4 for k >= 0.05. So the N-body equations (the dark energy at rest, as in the N-body work on this
 model) hold for k > ~0.05 h/Mpc.
 
-Not implemented for two species yet (the code stops with a message): COLA with the Tassev operators, reading the IC from file, NUFFT / sheet densities, force interlacing and the early-time force, the N-body gauge, the lightcone, multipoles and the bispectrum (the full list is the table at the end of [PARAMETERS.md](PARAMETERS.md)). Use `ic_input_redshift = ic_initial_redshift` (the two species are made from the transfer functions at zini).
+Force interlacing, the NUFFT force (`force_density_method = nufft`, `force_interpolation_method = nufft`) and the early-time force (`force_early_method`) work with all the species: the density is that of all the matter (each species assigned or NUFFT-transformed with its weight, the neutrino particles with their delta-f weights) and every species is kicked with the force at its own positions (interlacing: all the species are shifted together; each species with its own step and, for the neutrinos, the relativistic factor). Coupled quintessence with CDM and baryon particles is the exception: the fifth force of the CDM on the CDM is computed with plain assignment, so it needs the plain force. Test: 64^3 of each species in 256 Mpc/h, 128^3 force grid, 20 Quinn steps from z = 20, P_cb at z = 0 with CDM and baryon particles relative to one set of CDM+baryon particles with the same force (the offset comes from the two species, not from the force method):
+
+| k (h/Mpc) | 0.03 | 0.1 | 0.2 | 0.4 |
+|---|---|---|---|---|
+| CIC (%) | +0.08 | +0.28 | +0.71 | +1.6 |
+| interlaced, PCS, 2 grids (%) | +0.07 | +0.26 | +0.59 | +1.1 |
+| NUFFT (%) | +0.07 | +0.26 | +0.62 | +1.2 |
+
+and with 0.4 eV neutrino particles P_nu / P_cb at z = 0 is 0.3602 / 0.0579 / 0.0152 at k = 0.03 / 0.1 / 0.2 with CIC, 0.3603 / 0.0591 / 0.0158 interlaced and 0.3603 / 0.0590 / 0.0158 with NUFFT (the neutrinos follow the CDM+baryons in the same way; the small-scale power of all the matter is larger with interlacing and NUFFT than with CIC, as with one species).
+
+Not implemented for two species yet (the code stops with a message): COLA with the Tassev operators, reading the IC from file, the sheet densities, the N-body gauge, the lightcone, multipoles and the bispectrum (the full list is the table at the end of [PARAMETERS.md](PARAMETERS.md)). Use `ic_input_redshift = ic_initial_redshift` (the two species are made from the transfer functions at zini).
 
 ## Neutrino masses
 
@@ -157,6 +192,31 @@ all the neutrinos together, so they work for any masses as long as the transfer 
 masses cost more: an estimated 1.3-2x the solver time of one mass). CAMB and CLASS input must be made with the same
 masses (the code only checks that both have massive neutrinos). The nonlinear EuclidEmulator2 boost takes the total mass.
 Neutrino particles with different masses: see below.
+
+## SuperEasy massive neutrinos
+
+`force_supereasy_massive_neutrinos = true` includes the massive neutrinos with the SuperEasy linear response of Chen,
+Upadhye & Wong 2021 ([arXiv:2011.12504](https://arxiv.org/abs/2011.12504), eq. 3.20) instead of the transfer functions.
+Each species (mass m_i) follows the total matter with delta_nu_i = k_FS,i^2 / (k + k_FS,i)^2 delta_m, the interpolation
+between clustering (k << k_FS) and free streaming (k >> k_FS), with the free-streaming wavenumber
+k_FS,i = sqrt(3/2 OmegaM / a) H0 / c_nu,i and c_nu,i = sqrt(3 zeta(3) / (2 ln 2)) T_nu0 / (a m_i) (~1.5 sqrt(a OmegaM)
+m_i / eV h/Mpc). This gives
+
+    delta_m / delta_cb = (1 - f_nu) / (1 - f_nu sum_i (m_i / sum m) k_FS,i^2 / (k + k_FS,i)^2)
+
+(eq. 3.19 for one species, appendix A for several masses; src/Neutrinos.h, `SuperEasyResponse`). The force is computed
+from delta_m = (1 - f_nu) delta_cb + f_nu delta_nu with this delta_nu (f_nu <E/m>(a) delta_nu with
+`force_neutrino_energy_density`), and the growth factors (initial conditions, back-scaling, COLA, time stepping) use the
+same response in their source, (1 - f_nu(a)) + f_nu(a) delta_nu / delta_cb (as eq. 4.1 of the paper). No transfer
+functions are needed: it works with any `ic_type_of_input`, including `powerspectrum` (P_cb as input).
+
+Accuracy: the paper finds P_cb within ~0.1% and P_m within ~1% (an overshoot near k ~ 0.1 h/Mpc at z = 0, larger for
+larger masses) of a full linear-response treatment; delta_nu itself is only approximate (up to ~20% off near k_FS).
+In `tests/check_supereasy_neutrinos.py` (0.4 eV, from z = 19, the same initial conditions) P_cb(z = 0) is within 0.44%
+and P_m(z = 0) within 0.98% of `force_linear_massive_neutrinos`, where the neutrino effect on P_cb is up to 10%.
+It assumes non-relativistic neutrinos: start where they are (z <~ 50 for 0.1 eV). Only one massive neutrino option can be on:
+`force_supereasy_massive_neutrinos` cannot be combined with `force_linear_massive_neutrinos`, `particle_neutrinos` or
+`force_nbody_gauge`.
 
 ## Massive neutrinos as particles (delta-f method)
 
@@ -194,7 +254,11 @@ that of all the neutrinos together (the transfer functions of their sum) for eve
 masses the heavier ones cluster more already at zini, which this misses (small at high zini). With equal masses
 nothing changes (bitwise the same as before). Not run with unequal masses yet.
 
-Not implemented for neutrino particles yet (the code stops with a message): time stepping other than Quinn, COLA, reading the IC from file, NUFFT / sheet densities, force interlacing and the early-time force, the N-body gauge, the lightcone, multipoles and the bispectrum (see the table at the end of [PARAMETERS.md](PARAMETERS.md)). The initial conditions use the same density perturbation for all momenta (Elbers et al. use momentum-dependent initial conditions from integrating linear geodesics, which is more accurate for light neutrinos at high redshift).
+Force interlacing, the NUFFT force and the early-time force work with neutrino particles (see above).
+
+Time stepping: Quinn only, and no COLA. The kick and drift of a neutrino have the relativistic factors (1 + 2u^2) / sqrt(1 + u^2) and 1 / sqrt(1 + u^2) of its own momentum (`src/Neutrinos.h`), applied on the plain kick and drift integrals of Quinn. FastPM, Tassev and BullFrog take their kick and drift factors from the growth of a cold fluid (FastPM and BullFrog so that the linear growing mode is exact at any step size), and COLA moves the particles in the LPT frame of the CDM+baryons. The neutrinos follow neither: they free-stream with thermal velocities that are not small relative to that frame, and their growth depends on scale, so these schemes would have no advantage for them and are not derived for the relativistic factors.
+
+Not implemented for neutrino particles yet (the code stops with a message): reading the IC from file, the sheet densities, the N-body gauge, the lightcone, multipoles and the bispectrum (see the table at the end of [PARAMETERS.md](PARAMETERS.md)). The initial conditions use the same density perturbation for all momenta (Elbers et al. use momentum-dependent initial conditions from integrating linear geodesics, which is more accurate for light neutrinos at high redshift).
 
 ## Radiation, neutrinos and GR: the N-body gauge
 
@@ -228,3 +292,45 @@ with GR; the code checks that the table was made for the same cosmology and that
 For a start at z = 49 the effect on P(k) at z = 0 is about 2% at k = 1e-3 h/Mpc (radiation, without
 massive neutrinos) and much less than 0.1% for k > 0.01 h/Mpc. `tests/check_nbody_gauge.py` checks that the
 simulation follows the linear N-body gauge evolution from CLASS on the largest scales.
+
+### Starting at high redshift (forward initial conditions)
+
+The initial conditions are back-scaled by default (P(k) at `ic_input_redshift`, usually 0, scaled to zini with the
+code's growth factor), so a run reproduces the input linear P(k) at z = 0 by construction. Forward initial conditions
+(`ic_input_redshift = ic_initial_redshift`, the transfer functions at zini) test the evolution itself. A test from
+z = 1000 (8000 Mpc/h, 128^3, A_s x 1e-4 so that everything is linear, 1LPT, 100 logarithmic FastPM steps, PCS with the
+lattice-calibrated Green's function; internal Einstein-Boltzmann solver) gives P_cb(k, z = 0) relative to the solver at
+k = 0.001 / 0.01 / 0.04 h/Mpc:
+
+| Run (z = 1000)                                       | k = 0.001 | 0.01   | 0.04   |
+|------------------------------------------------------|-----------|--------|--------|
+| forward, N-body gauge (LCDM)                         | -0.08%    | +0.15% | -1.0%  |
+| forward, N-body gauge, 0.1 eV (FastPM)               | -0.07%    | +0.16% | -1.0%  |
+| forward, N-body gauge, 0.1 eV (BullFrog)             | -0.2%     | +1.4%  | -1.0%  |
+| back-scaled, Newtonian (LCDM)                        | -0.09%    | +0.15% | -0.9%  |
+| back-scaled, linear neutrinos, 0.1 eV, energy density | -0.07%   | +0.16% | -0.8%  |
+| forward, Newtonian (synchronous gauge IC, LCDM)      | -69%      | -55%   | -7%    |
+
+(-1% at 0.04 h/Mpc is the P(k) estimator near the Nyquist frequency, 0.05 h/Mpc.) So:
+- Forward initial conditions from a high redshift need the N-body gauge (`force_nbody_gauge = true`): at z = 1000 the
+  radiation is still 30% of the matter and k < 0.007 h/Mpc is outside the horizon. A Newtonian run from forward
+  (synchronous gauge) initial conditions is off by tens of per cent.
+- The N-body gauge needs forward initial conditions (back-scaled ones are refused: the source would add the growth from
+  radiation and GR on top of the back-scaling, +137% at k = 1e-3).
+- Use steps that are small while the source is large: 100 steps linear in a from z = 1000 gave +8% to +24%
+  (the code warns for steps with dlog(a) > 0.25 at z > 50); 40 logarithmic steps change P(k) by < 0.1% for
+  k <= 0.01 h/Mpc relative to 100 (0.3% at 0.04 h/Mpc).
+- With linear massive neutrinos use `force_neutrino_energy_density = true` when they are relativistic at zini (the code
+  warns): the growth factors use their energy density, and with the mass density back-scaled initial conditions from
+  z = 1000 were off by -12% at k = 1e-3 h/Mpc.
+- BullFrog follows the scale-independent growth: with massive neutrinos from z = 1000 it is 1.4% off at 0.01 h/Mpc
+  (FastPM 0.2%). It now works with the N-body gauge source and linear neutrinos (the initial field is stored from the
+  particles before its first half-step).
+- Back-scaled initial conditions with massive neutrinos that are still relativistic at zini (<E/m> > 3, z > ~200 for
+  0.033 eV): they are radiation then, as massless neutrinos in LCDM. The growth starts from the radiation-matter growing
+  mode, the neutrinos do not cluster before the transfer tables begin, and the tables are only needed from where they
+  become non-relativistic, so tables from z ~ 2000 are enough (the internal solver's tables from z = 1e7 are also fine
+  now: before 22 November 2026 they were wrong at k < 1e-3 h/Mpc up to a ~ 0.01, see CHANGELOG). Converged runs from
+  z = 1000 and 1e7 then agree with a start at
+  z = 50 to 0.5% at z = 18. One BullFrog step from such a start is not accurate (the growth depends on k while the large
+  modes cross the horizon): from z = 1e7 to 18 it is -18% at k = 0.008 and +5% at k > 0.1 h/Mpc; use many steps.

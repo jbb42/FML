@@ -13,7 +13,10 @@ namespace FML::NBODY {
         // (Feng et al. 2016, https://arxiv.org/abs/1603.00476) and GLAM. Compare the GADGET-2 force discussion:
         // https://arxiv.org/abs/astro-ph/0505010.
         DISCRETE_GREENS_FUNCTION_FROM_TWO_POINT,
-        // This kernel corresponds to using the symmetric 4-point formula for D to get D^2
+        // The 4th-order (5-point) stencil for D^2 in each direction,
+        // [-phi(i+2)+16phi(i+1)-30phi(i)+16phi(i-1)-phi(i-2)]/(12h^2), i.e. -(15-16cos(kh)+cos(2kh))/(6h^2).
+        // (Not the square of the 4-point gradient, which vanishes at the Nyquist frequency.) Equations for all the
+        // kernels: the FML book (Documentation/, section "The force kernels") and the N-body page of the website
         DISCRETE_GREENS_FUNCTION_FROM_FOUR_POINT,
     };
 
@@ -29,10 +32,25 @@ namespace FML::NBODY {
 
 
     /// Per-call force discretization. No process-wide mutable defaults.
+    ///
+    /// Warning: with a force grid an integer factor finer than the particle grid (e.g. Nmesh = 2 Npart_1D) the
+    /// particles of the initial lattice sit exactly on grid nodes. With CIC and the default continuous gradient
+    /// this gives spurious forces as long as the displacements are small compared to a force cell, and the
+    /// growth of the large-scale modes can be wrong by tens of per cent (a factor of several in a test at very
+    /// small amplitude). Use gradient_kernel = DISCRETE_TWO_POINT_GRADIENT (or TSC, or offset the lattice by half
+    /// a force cell and use DISCRETE_FOUR_POINT_GRADIENT as SimulationCode does). See ForceOptions.md.
+    class LatticeGreensFunction;
+
     struct ForceOptions {
         GreensFunctionLaplaceOperatorKernels laplace_kernel{CONTINUOUS_GREENS_FUNCTION};
         GradientKernels gradient_kernel{CONTINUOUS_GRADIENT};
         bool deconvolve{false};
+        // The number of window functions W(k) in the force that deconvolve divides out: 2 for assignment and
+        // interpolation with the kernel, 1 if one of them is exact (NUFFT), 0 if both are
+        int deconvolve_window_power{2};
+        // If set, the Green's function of every force mode is multiplied by the lattice-calibrated factor (see
+        // LatticeGreensFunction.h): the linear force on particles near a lattice is then exact. Not owned
+        const LatticeGreensFunction * lattice_greens{nullptr};
         void validate() const {
             if (laplace_kernel < CONTINUOUS_GREENS_FUNCTION ||
                 laplace_kernel > DISCRETE_GREENS_FUNCTION_FROM_FOUR_POINT || gradient_kernel < CONTINUOUS_GRADIENT ||

@@ -5,14 +5,16 @@
 <hr/>
 
 <p class="page-toc">
-<a href="#About">About</a><br>
-<a href="#Ideas">The ideas behind FML</a><br>
-<a href="#Code">Getting the code: FML 2.0 and 1.0</a><br>
-<a href="#Features">Features</a><br>
-<a href="#Requirements">Requirements</a><br>
-<a href="#Compiling">Compiling</a><br>
-<a href="documentation.php">Documentation</a><br>
-<a href="#Example">Code examples</a><br>
+<a href="#About">1. About</a><br>
+<a href="#Ideas">2. The ideas behind FML</a><br>
+<a href="#Code">3. Getting the code: FML 2.0 and 1.0</a><br>
+<a href="#Features">4. Features</a><br>
+<a href="#Requirements">5. Requirements</a><br>
+<a href="#Compiling">6. Compiling</a><br>
+<a href="documentation.php">7. Documentation</a><br>
+<a href="main.pdf">8. The FML book (PDF)</a><br>
+<a href="#Example">9. Code examples</a><br>
+<a href="#SiteMap">10. Site map</a><br>
 </p>
 
 <hr/>
@@ -30,6 +32,9 @@
 
 <p>
 FML is a C++17 library for large-scale-structure cosmology. It started as a set of general building blocks for working in parallel: grids that do Fourier transforms, particle containers, mass assignment and PDE solvers, where the library takes care of the MPI and OpenMP parallelisation so that you can write an algorithm without thinking about how the data is split over tasks. On top of these it has grown to cover almost everything one needs in large-scale structure: the expansion history and an <a href="cosmology.php" style="display: inline">Einstein&ndash;Boltzmann solver</a>, initial conditions and <a href="nbodycode.php" style="display: inline">simulations</a>, halo and void finding, clustering statistics, survey estimators and parameter inference. And not only for $\Lambda$CDM, but for any cosmological model you add. Every module has a README with its conventions and validation, examples, and tests that run in continuous integration.
+</p>
+<p>
+The <a href="main.pdf" style="display: inline">FML book</a> (PDF) collects it all in one place: the equations each module solves, the algorithms, how to use them, how they are validated, and the references.
 </p>
 
 <hr/>
@@ -51,9 +56,9 @@ The goal of the library was, and is, that one should not have to make the tools 
 <li><b>Domains, grids and particles.</b> A <i>domain</i> says which MPI task owns which part of the box: slabs (the default), <a href="pencilgrid.php" style="display: inline">pencils</a> that split $x$ and $y$ (for up to $N_{\rm mesh}^2$ tasks) or load-balanced ranges of a Peano&ndash;Hilbert curve. Grids live on a domain: <a href="fftwgrid.php" style="display: inline">$\texttt{FFTWGrid}$</a> on slabs and $\texttt{PencilGrid}$ on pencils (both with in-place FFTs and the same interface), the general <a href="mpigrid.php" style="display: inline">$\texttt{MPIGrid}$</a> and the <a href="amr.php" style="display: inline">adaptively refined</a> $\texttt{AdaptiveMPIGrid}$. Particles (<a href="mpiparticles.php" style="display: inline">$\texttt{MPIParticles}$</a>) are distributed according to the same domain as a grid or according to another one, and the operations between them, such as <a href="interpol.php#AnyDomain" style="display: inline">mass assignment</a>, work across domains. Because the algorithms are written against the common grid interface, most of the library, SimulationCode and SnapshotAnalyzer run on slabs or on pencils.</li>
 <li><b>General through templates.</b> Classes and algorithms are templated on the particle type and on the number of dimensions. Your own particle class works as it is: it needs <tt>get_pos()</tt>, and the library detects at compile time which other members (velocity, mass, ID, ...) it has and uses them where it needs them. Most of the library is header-only.</li>
 <li><b>Easy to extend.</b> A module is a folder with its headers, a README, an example and tests. A new analysis method uses the grids and particles and gets the parallelisation from them.</li>
-<li><b>Lightweight.</b> You need a C++17 compiler and make. FFTW (Fourier transforms) and GSL (splines, ODEs) are used by most of the library; MPI, OpenMP, Lua, HDF5, CGAL and Python are optional and only needed by the modules that use them. There are no large dependencies such as Boost: the multigrid solvers, halo and void finders, KD-tree, FFTLog, samplers, the Einstein&ndash;Boltzmann solver and so on are all part of the library.</li>
+<li><b>Lightweight.</b> You need a C++17 compiler and make. FFTW (Fourier transforms) and GSL (splines, ODEs) are used by most of the library; MPI, OpenMP, Lua, HDF5, CGAL and Python are optional and only needed by the modules that use them. There are no large dependencies such as Boost: the multigrid solvers, halo and void finders, KD-tree, FFTLog, samplers, the Einstein&ndash;Boltzmann solver and so on are all part of the library. This now includes an exact, MPI-parallel Delaunay triangulation, used by default by the DTFE, ZOBOV and the ORIGAMI halos, so CGAL is optional everywhere.</li>
 <li><b>Any cosmological model.</b> The physics is implemented once and shared: the same background and the same quasi-static gravity ($\mu$ and $\Sigma$) drive the Einstein&ndash;Boltzmann solver, the growth factors, LPT, the halo model and the simulations. A new model (dark energy, modified gravity, interacting dark sectors, ...) is a header and an entry in a registry; some twenty are included.</li>
-<li><b>Programs as examples.</b> <a href="nbodycode.php" style="display: inline">SimulationCode</a> (formerly COLASolver), <a href="snapshotanalyzer.php" style="display: inline">SnapshotAnalyzer</a>, the Einstein&ndash;Boltzmann solver, <a href="inference.php#Fitting" style="display: inline">CosmologyFitting</a> and <a href="amr.php#AMRCode" style="display: inline">AMRCode</a> were written to show what can be done with the library. They have grown into codes that are useful in their own right, and they are also the most demanding tests of the building blocks.</li>
+<li><b>Programs as examples.</b> <a href="nbodycode.php" style="display: inline">SimulationCode</a> (formerly COLASolver), <a href="snapshotanalyzer.php" style="display: inline">SnapshotAnalyzer</a>, the Einstein&ndash;Boltzmann solver, <a href="inference.php#Fitting" style="display: inline">CosmologyFitting</a> <a href="amr.php#AMRCode" style="display: inline">AMRCode</a> and <a href="treepm.php" style="display: inline">TreePMCode</a> were written to show what can be done with the library. They have grown into codes that are useful in their own right, and they are also the most demanding tests of the building blocks.</li>
 <li><b>Tested and validated.</b> About 200 test programs compare with analytic results, manufactured solutions, conservation laws and external codes (CLASS, CAMB, CCL, FAST-PT, MG-PICOLA, ...). They run in continuous integration on every push with 1 and 4 MPI tasks, and with longer accuracy checks every night. The module documentation says what has been validated and over which range.</li>
 </ul>
 
@@ -69,7 +74,7 @@ Code on GitHub
 <hr/>
 
 <p>
-The current version is <b>FML 2.0</b>: the <tt>master</tt> branch on <a href="https://github.com/HAWinther/FML/" style="display: inline">GitHub</a> (tag <tt>v2.0.0</tt>). Compared with 1.0 it adds, among much else, pencil and Peano&ndash;Hilbert domain decompositions, adaptive mesh refinement, SimulationCode (the successor of COLASolver) with many more gravity and dark-sector models, a much extended Einstein&ndash;Boltzmann solver, perturbation theory, MCMC and cosmological fits, field-level inference, halo, void and subhalo finders, HOD mocks, baryonification, summary statistics, wave dark matter and gas dynamics; the full list of changes is in the <a href="https://github.com/HAWinther/FML/blob/master/FML/CHANGELOG.md" style="display: inline">changelog</a>. New development happens in the <tt>FMLDevelop</tt> branch.
+The current version is <b>FML 2.0</b>: the <tt>master</tt> branch on <a href="https://github.com/HAWinther/FML/" style="display: inline">GitHub</a> (tag <tt>v2.0.0</tt>). Compared with 1.0 it adds, among much else, pencil and Peano&ndash;Hilbert domain decompositions, adaptive mesh refinement, SimulationCode (the successor of COLASolver) with many more gravity and dark-sector models, a much extended Einstein&ndash;Boltzmann solver, perturbation theory, MCMC and cosmological fits, field-level inference, halo, void and subhalo finders, HOD mocks, baryonification, summary statistics, wave dark matter and gas dynamics; the full list of changes is in the <a href="https://github.com/HAWinther/FML/blob/master/FML/CHANGELOG.md" style="display: inline">changelog</a>. New development happens in the <tt>master</tt> branch.
 </p>
 <pre class="prettyprint">
 git clone https://github.com/HAWinther/FML.git
@@ -96,6 +101,46 @@ FML is developed by Hans A. Winther. Many people have helped improve it, among t
 <p>
 The library provides the following building blocks and cosmology workflows. Module documentation records the supported models, conventions and validation limits:
 </p>
+<div class="fml-gallery">
+  <figure class="lead">
+    <a href="images/fml-cosmic-web.jpg" aria-label="Full-size picture: dark matter at z = 0 from SimulationCode"><img src="images/fml-cosmic-web-512.jpg" srcset="images/fml-cosmic-web-512.jpg 512w, images/fml-cosmic-web.jpg 1024w" sizes="(max-width: 480px) 100vw, 440px" width="1024" height="1024" loading="lazy" decoding="async" alt="Projected dark-matter density from a COLA simulation: bright filaments and clusters around dark voids"></a>
+    <figcaption><span class="tag">Simulation output</span><strong>Dark matter today.</strong> A 15&nbsp;Mpc/<i>h</i> slab of a <a href="nbodycode.php" style="display: inline">SimulationCode</a> COLA run (192<sup>3</sup> particles in 250&nbsp;Mpc/<i>h</i>, &Lambda;CDM, 20 steps, one minute on a laptop), drawn by FML's own <a href="other.php#Visualization" style="display: inline">Visualization</a>; parameter file in <tt>images/fml-cosmic-web.lua</tt>.</figcaption>
+  </figure>
+  <figure>
+    <a href="nbodycode.php#Analysis"><img class="fit" src="images/simulation_images.png" loading="lazy" decoding="async" alt="Six projected fields from SimulationCode"></a>
+    <figcaption><span class="tag">Simulation output</span>Fields drawn during a run: density, velocity divergence, baryons, neutrinos and <i>f</i>(<i>R</i>).</figcaption>
+  </figure>
+  <figure>
+    <a href="amr.php"><img class="fit" src="images/amr_grid.png" loading="lazy" decoding="async" alt="AMR grid with MPI domains and refinement levels"></a>
+    <figcaption><span class="tag">Adaptive mesh refinement</span>MPI domains along a Hilbert curve and the refinement levels.</figcaption>
+  </figure>
+  <figure>
+    <a href="inference.php#Fitting"><img class="fit" src="images/fitting_w0wa.png" loading="lazy" decoding="async" alt="Triangle plot of w0, wa, Omega_m and H0"></a>
+    <figcaption><span class="tag">Inference</span><i>w</i><sub>0</sub>&ndash;<i>w</i><sub>a</sub> from DESI DR2 BAO, Planck and Pantheon+ with <tt>./mcmc</tt>.</figcaption>
+  </figure>
+  <figure>
+    <a href="fieldlevel.php"><img class="fit" src="images/fieldlevel_chains.png" loading="lazy" decoding="async" alt="HMC chains and posteriors of the BAO scale"></a>
+    <figcaption><span class="tag">Field-level inference</span>HMC of the initial field and the BAO scale at once.</figcaption>
+  </figure>
+  <figure>
+    <a href="voidfinders.php"><img src="images/cinematic/04-inside-cosmic-void.jpg" loading="lazy" decoding="async" alt="Illustration: view from inside a cosmic void"></a>
+    <figcaption><span class="tag">Illustration</span>Inside a cosmic void: the <a href="voidfinders.php" style="display: inline">void finders</a>.</figcaption>
+  </figure>
+  <figure>
+    <a href="survey.php"><img src="images/cinematic/07-survey-slice.jpg" loading="lazy" decoding="async" alt="Illustration: a galaxy survey slice"></a>
+    <figcaption><span class="tag">Illustration</span>A survey's slice of the cosmos: <a href="survey.php" style="display: inline">survey analysis</a>.</figcaption>
+  </figure>
+  <figure>
+    <a href="halomodel.php#Baryons"><img src="images/cinematic/08-baryonic-feedback.jpg" loading="lazy" decoding="async" alt="Illustration: baryonic feedback in a halo"></a>
+    <figcaption><span class="tag">Illustration</span>Baryonic feedback: <a href="halomodel.php#Baryons" style="display: inline">baryonification</a>.</figcaption>
+  </figure>
+  <figure>
+    <a href="snapshotanalyzer.php"><img src="images/cinematic/12-one-universe-many-scales.jpg" loading="lazy" decoding="async" alt="Illustration: one universe on many scales"></a>
+    <figcaption><span class="tag">Illustration</span>One universe, many scales: <a href="snapshotanalyzer.php" style="display: inline">analysing snapshots</a>.</figcaption>
+  </figure>
+</div>
+<p style="font-size: 13px; color: #64748b;">Simulation outputs and plots are produced by FML; the illustrations are AI-generated concept art, not simulation results.</p>
+
 <p><b>Parallel building blocks</b></p>
 <ul>
 <li>A grid class <a href="fftwgrid.php" style="display: inline">$\texttt{FFTWGrid}$</a> for holding real and complex data (float, double, long double) shared among tasks built around FFTW for doing in-place Fourier transforms with MPI, threads or both, with reusable plans for changing the resolution of Fourier grids.</li>
@@ -110,17 +155,18 @@ The library provides the following building blocks and cosmology workflows. Modu
 </ul>
 <p><b>Cosmological theory</b></p>
 <ul>
-<li>A dedicated <a href="cosmology.php" style="display: inline">Einstein&ndash;Boltzmann Solver</a> site: background, recombination, scalar/tensor/isocurvature perturbations, CMB spectra, lensing and matter power. Models include $\Lambda$CDM, evolving dark energy, neutrinos, Horndeski and modified gravity; nonlinear options include Halofit, Bird, HMcode-2016/2020, native ReACT, mixed cold/axion AxionHMcode, EuclidEmulator2 and a matched-GR Brans&ndash;Dicke boost.</li>
-<li><a href="perturbationtheory.php" style="display: inline">One-loop perturbation theory</a> ($P_{22}$ and $P_{13}$ with FFTLog, as FAST-PT, or by direct quadrature with custom kernels), <a href="perturbationtheory.php#RSD" style="display: inline">TNS and EFTofLSS redshift-space multipoles</a>, correlation multipoles and <a href="perturbationtheory.php#FFTLog" style="display: inline">FFTLog</a> Hankel transforms.</li>
+<li>A dedicated <a href="cosmology.php" style="display: inline">Einstein&ndash;Boltzmann Solver</a> site: background, recombination, scalar/tensor/isocurvature perturbations, CMB spectra, lensing and matter power. Models include $\Lambda$CDM, evolving dark energy, neutrinos, Horndeski and modified gravity; nonlinear options include Halofit, Bird, HMcode-2016/2020, native ReACT, e-MANTIS f(R) boosts, mixed cold/axion AxionHMcode, EuclidEmulator2 and a matched-GR Brans&ndash;Dicke boost.</li>
+<li><a href="perturbationtheory.php" style="display: inline">One-loop perturbation theory</a> ($P_{22}$ and $P_{13}$ with FFTLog, as FAST-PT, or by direct quadrature with custom kernels), <a href="perturbationtheory.php#RSD" style="display: inline">TNS and EFTofLSS redshift-space multipoles</a>, <a href="perturbationtheory.php#REPT" style="display: inline">IR-resummed EPT</a> and <a href="perturbationtheory.php#LPTRSD" style="display: inline">one-loop LPT</a> for biased tracers in redshift space (as velocileptors), <a href="perturbationtheory.php#HybridBias" style="display: inline">Zel'dovich and CLEFT hybrid-bias spectra</a>, modified-gravity loop kernels, no-wiggle splits, correlation multipoles and <a href="perturbationtheory.php#FFTLog" style="display: inline">FFTLog</a> Hankel transforms.</li>
 <li><a href="lpt.php" style="display: inline">Lagrangian perturbation theory</a>: 1LPT, 2LPT and 3LPT fields (dealiasing, transverse terms and scale-dependent growth), plus a standalone arbitrary-order EdS solver with small-reference validation through sixth order, growth histories, ALPT and reconstruction.</li>
-<li><a href="halomodel.php" style="display: inline">Spherical collapse and halo models</a>: the general halo model, HMcode-2016/2020, Halofit with Bird neutrino corrections, native screened collapse and ReACT reactions, and mixed cold/axion AxionHMcode.</li>
+<li><a href="halomodel.php" style="display: inline">Spherical collapse and halo models</a>: the general halo model, HMcode-2016/2020, Halofit with Bird neutrino corrections, native screened collapse and ReACT reactions (also for coupled dark energy and the Fading Dark Sector), and mixed cold/axion AxionHMcode.</li>
 </ul>
 <p><b>Simulations</b></p>
 <ul>
-<li><a href="nbody.php" style="display: inline">N-body</a> methods for computing forces and moving particles (with explicit force options and Quinn, Tassev, FastPM and BullFrog time stepping), including modified gravity solved exactly or with the screening method of Winther &amp; Ferreira 2015.</li>
+<li><a href="nbody.php" style="display: inline">N-body</a> methods for computing forces and moving particles (with explicit force options and Quinn, Tassev, FastPM and BullFrog time stepping), including modified gravity solved exactly or with the screening method of Winther &amp; Ferreira 2015, and <a href="nbody.php#PGD" style="display: inline">potential gradient descent</a> (PGD) to sharpen halos of PM/COLA runs.</li>
 <li>A dedicated <a href="nbodycode.php" style="display: inline">SimulationCode</a> site for the PM/COLA N-body code: cosmology and gravity model catalogues (including interacting dark sectors, cubic Galileon and reduced Horndeski), force and time-stepping equations, massive neutrinos, separate CDM/baryons, Big-Bang starts, lightcones and on-the-fly power spectra, multipoles, bispectra, halos, hybrid bias and baryonification.</li>
 <li><a href="shortrange.php" style="display: inline">Short-range gravity</a> for P3M/TreePM codes: Gaussian force split, spline softening, cell lists, an octree, a Yukawa fifth force and MPI ghost exchange.</li>
 <li><a href="amr.php#AMRCode" style="display: inline">AMRCode</a>: an adaptive-mesh-refinement N-body code for $\Lambda$CDM, symmetron and dilaton gravity (the fifth force solved with screening on the refined grid) with block time steps, in the spirit of RAMSES.</li>
+<li><a href="treepm.php" style="display: inline">TreePMCode</a>: a TreePM N-body code for CDM, or CDM and baryons as two sets of particles, with GADGET-2 individual time steps on a Peano&ndash;Hilbert domain, for $\Lambda$CDM and coupled dark-sector models.</li>
 <li><a href="wavedm.php" style="display: inline">Wave (fuzzy) dark matter</a>: a Schr&ouml;dinger&ndash;Poisson solver in a static or expanding box, on slabs or pencils, with checkpoints.</li>
 <li><a href="hydro.php" style="display: inline">Gas dynamics</a>: a finite-volume Euler solver (Rusanov, HLLE and HLLC fluxes, exact Riemann reference) and conservative SPH, with MPI, OpenMP and gravity and expansion hooks.</li>
 </ul>
@@ -132,14 +178,16 @@ The library provides the following building blocks and cosmology workflows. Modu
 <li><a href="statistics.php" style="display: inline">Summary statistics</a>: kNN-CDFs and counts-in-cells, density-split and marked correlations, Minkowski functionals of excursion sets, and control variates (CARPool-type) for ensemble means.</li>
 <li><a href="fof.php" style="display: inline">Friends of Friends</a> and relaxed FoF halos with spherical-overdensity masses, a <a href="phasespace.php" style="display: inline">phase-space halo and subhalo finder</a> with unbinding, and merger trees from particle-ID overlaps.</li>
 <li><a href="halomodel.php#HOD" style="display: inline">HOD galaxy mocks</a> with decorated assembly bias and marginal satellite occupations and <a href="halomodel.php#Baryons" style="display: inline">baryonification</a> of gravity-only simulations.</li>
-<li>A class, <a href="tesselation.php" style="display: inline">$\texttt{MPIPeriodicDelaunay}$</a>, for parallel Delaunay tessellation in a periodic box with the associated Voronoi diagram (using CGAL), and the <a href="dtfe.php" style="display: inline">DTFE</a> for the density, velocity, divergence, vorticity and shear on a grid.</li>
+<li>FML's own <a href="tesselation.php" style="display: inline">Delaunay triangulation and periodic Voronoi tessellation</a> (2D/3D, exact predicates, MPI parallel for any particle distribution with results independent of the number of tasks, fast updates when the points move; no dependencies and 1.5-4 times faster than CGAL), the optional CGAL-based $\texttt{MPIPeriodicDelaunay}$, and the <a href="dtfe.php" style="display: inline">DTFE</a> for the density, velocity, divergence, vorticity and shear on a grid.</li>
 <li><a href="watershed.php" style="display: inline">Watershed</a>, <a href="voidfinders.php" style="display: inline">void finders</a> (ZOBOV with zone merging, voxel watershed as in Revolver, spherical underdensities, also clusters) and <a href="cosmicweb.php" style="display: inline">cosmic web classification</a> (T-web, V-web, ORIGAMI).</li>
 </ul>
 <p><b>Inference</b></p>
 <ul>
-<li><a href="inference.php#NeuralNetwork" style="display: inline">Trainable neural-network emulators</a> with Jacobians and PyTorch export, and <a href="random.php#LatinHypercube" style="display: inline">Latin hypercube experiment designs</a>.</li>
-<li><a href="inference.php" style="display: inline">MCMC</a>: adaptive Metropolis&ndash;Hastings with parallel chains, fast/slow parameters and checkpoints, a minimizer with profile likelihoods and Hessians, Hamiltonian Monte Carlo for millions of parameters, and rank-normalized $\hat R$ and bulk/tail ESS diagnostics.</li>
-<li><a href="inference.php#Fitting" style="display: inline">Cosmological parameter fits</a> with Pantheon+, DES-SN5YR, Union3, DESI DR1/DR2 BAO, BBN, Planck distance priors, Planck 2018 plik_lite and lensing, and mock CMB likelihoods.</li>
+<li><a href="halomodel.php#Bacco" style="display: inline">baccoemu emulators</a>: linear and nonlinear matter power with neutrinos and $w_0w_a$, baryonic suppression of $P(k)$ and $B(k)$, and the Lagrangian bias expansion of galaxies in real and redshift space; <a href="halomodel.php#EMantis" style="display: inline">e-MANTIS</a> for $f(R)$ and wCDM.</li>
+<li><a href="halomodel.php#NeuralNetwork" style="display: inline">Trainable neural-network emulators</a> with Jacobians and PyTorch export, and <a href="random.php#LatinHypercube" style="display: inline">Latin hypercube experiment designs</a>.</li>
+<li><a href="inference.php" style="display: inline">MCMC</a>: adaptive Metropolis&ndash;Hastings with parallel chains, fast/slow parameters and checkpoints, an affine-invariant ensemble sampler as emcee, nested sampling for the Bayesian evidence (PolyChord-like slice sampling or MultiNest-like ellipsoids, with clustering and local evidences of the modes), importance reweighting of existing chains, a minimizer with profile likelihoods and Hessians, Hamiltonian Monte Carlo for millions of parameters, the microcanonical samplers MCLMC and MAMS, and rank-normalized $\hat R$ and bulk/tail ESS diagnostics.</li>
+<li><a href="weaklensing.php#CosmicShear" style="display: inline">Tomographic cosmic shear</a>: NLA intrinsic alignments, photo-z and calibration nuisances, angular correlations and logarithmic COSEBIs, with optional scale-independent Sigma(z).</li>
+<li><a href="inference.php#Fitting" style="display: inline">Cosmological parameter fits</a> with Pantheon+, DES-SN5YR, DES-Dovekie, Union3, DESI DR1/DR2 BAO, BOSS/eBOSS, DESI DR1 ShapeFit and full shape, KiDS-1000 cosmic shear, BBN, Planck distance priors, Planck 2018 plik_lite, low-$\ell$ and lensing, Planck PR4 CamSpec, ACT DR6 lensing, and mock CMB likelihoods.</li>
 <li><a href="fieldlevel.php" style="display: inline">Field-level inference</a> with periodic serial/MPI linear, 1LPT, 2LPT and <a href="fieldlevel.php#PM" style="display: inline">particle-mesh</a> models (on slabs or pencils), joint field/bias/noise inference, adjoint gradients, HMC/MAP, reconstruction products and same-rank checkpoint/restart; a separate BAO prototype has simulation-based calibration tests.</li>
 </ul>
 <p><b>Other things</b></p>
@@ -147,9 +195,10 @@ The library provides the following building blocks and cosmology workflows. Modu
 <li><a href="gslwrapper.php" style="display: inline">Wrapper over GSL</a> to more easily solve ODEs and make 1D and 2D splines, and a <a href="fileutils.php" style="display: inline">wrapper over Lua</a> for reading parameterfiles.</li>
 <li><a href="fileutils.php" style="display: inline">Reading and writing</a> common file-types: Gadget (binary and HDF5) and Ramses files, ascii files, etc.</li>
 <li>A <a href="python.php" style="display: inline">Python package</a> for kNN and counts-in-cells statistics, and SWIG wrappers.</li>
-<li><a href="other.php" style="display: inline">Units</a> and physical constants, a KD-tree, potential gradient descent (PGD), memory logging, timings, plots (Matplotlib) and <a href="other.php#Visualization" style="display: inline">pictures without Python</a> (projected slabs as PNG) and reproducible <a href="other.php#Performance" style="display: inline">performance cases</a>.</li>
+<li><a href="other.php" style="display: inline">Units</a> and physical constants, a KD-tree, memory logging, timings, plots (Matplotlib) and <a href="other.php#Visualization" style="display: inline">pictures without Python</a> (projected slabs as PNG) and reproducible <a href="other.php#Performance" style="display: inline">performance cases</a>.</li>
 </ul>
 
+<p>
 Most of these things are made for simulation data, but a lot of them work on survey data also (some things require some small adjustments). A few of the features above (like FFTLog <a href="https://jila.colorado.edu/~ajsh/FFTLog/" style="display: inline">[1]</a>,<a href="https://github.com/slosar/FFTLog" style="display: inline">[2]</a> and <a href="https://github.com/lava/matplotlib-cpp" style="display: inline">matplotlib-cpp</a>) are outright stolen from the web. For code that is taken from the web the header files should contain the proper acknowledgements and the appropriate licences should hopefully be included, but if you see anything missing please let me know.
 </p>
 
@@ -162,7 +211,7 @@ Most of these things are made for simulation data, but a lot of them work on sur
 You will need a C++17 compatible compiler (e.g. gcc 7+, clang 5+) to compile the library as we use a lot of if constexpr to do compile-time computations to make things more efficient. Parts of the code can also be compiled without any external libraries, but to take full advantage of the features in the code you should at least have the FFTW3 library (with MPI support) and GSL installed. With these two libraries installed you can use most of FML. In addition to this the other libraries we use in just a few places are CGAL (tessellations, DTFE, ZOBOV, ORIGAMI halos), Lua and HDF5. You should also have an MPI compliant compiler though the code can be compiled and run in serial.
 <ul>
 <li><a href="https://www.fftw.org/download.html">FFTW</a> version 3+ : Required to be able to do Fourier transforms and the related algorithms that use Fourier transforms. The grid class FFTWGrid can be compiled without it.</li>
-<li><a href="https://www.cgal.org/download.html">CGAL</a> version 5+ : Required to do tessellations and the related algorithms that rely on this (DTFE, watershed, ZOBOV, ORIGAMI halos).</li>
+<li><a href="https://www.cgal.org/download.html">CGAL</a> version 5+ : Optional: only needed for the CGAL-based tessellation (<tt>MPIPeriodicDelaunay</tt>), which the DTFE, the watershed, ZOBOV and the ORIGAMI halos can use instead of FML's own (the default).</li>
 <li><a href="https://www.gnu.org/software/gsl/">GSL</a> version 2+ : Required to solve ODEs, make splines, random numbers (though if we don't have this we use C++ &lt;random&gt; instead) and linear algebra (just a few places).</li>
 <li><a href="https://www.lua.org/download.html">Lua</a> version 5+ : Required to use LuaFileParser to read parameterfiles (used by the N-body code).</li>
 <li><a href="https://www.hdfgroup.org/solutions/hdf5/">HDF5</a> : Optional, to read and write Gadget files in the HDF5 format.</li>
@@ -185,7 +234,7 @@ Most of the library is in the form of header files that you just need to include
 <li>USE_FFTW : If you have the FFTW3 library. You will have to provide the include and lib paths in the Makefile. If used together with USE_MPI you will need to have compiled the FFTW3 library with MPI support.</li>
 <li>USE_FFTW_THREADS : If you have the FFTW3 library. Use threads to parallelize the FFTs. Can be used together with USE_MPI.</li>
 <li>USE_GSL : If you have the GSL library. You will have to provide the include and lib paths in the Makefile. </li>
-<li>USE_CGAL : If you have the CGAL library. You will have to provide the include and lib paths in the Makefile. </li>
+<li>USE_CGAL : If you have the CGAL library and want its tessellation as an option (off by default everywhere). You will have to provide the include and lib paths in the Makefile. </li>
 <li>USE_LUA : If you have the Lua library. You will have to provide the include and lib paths in the Makefile.</li>
 <li>USE_HDF5 : If you have the HDF5 library (for Gadget HDF5 files).</li>
 <li>USE_PYTHON : If you have Python with Matplotlib installed. You will have to provide the include and lib paths in the Makefile. </li>
@@ -216,7 +265,7 @@ The full guide to the build options is in <tt>FML/BUILDING.md</tt> and the list 
 <hr/>
 
 <p>
-Almost every folder in the code contains an [example] folder showing how one can use the methods and classes. Here are a few of those:
+Almost every folder in the code contains an [example] folder showing how one can use the methods and classes. Here are a few of those (the three short <a href="https://github.com/HAWinther/FML/tree/master/FML/QuickStart" style="display: inline">quick-start programs</a> are shown in full below the list):
 <ul>
 <li>
 <a href="https://github.com/HAWinther/FML/tree/master/FML/ComputePowerSpectra/example/Main.cpp" style="display: inline">Compute power spectra (and multipoles)</a>
@@ -392,234 +441,260 @@ Almost every folder in the code contains an [example] folder showing how one can
 </p>
 
 <p>
-Some random examples just for showing some of the methods in the library:
+Three short programs from <a href="https://github.com/HAWinther/FML/tree/master/FML/QuickStart" style="display: inline">FML/QuickStart</a> show what working with the library looks like. Each does a real calculation and checks its result, and they are built and run in continuous integration, so they stay up to date with the library. None of them contains any MPI code, yet they run unchanged on any number of tasks (<tt>make run</tt> in <tt>FML/QuickStart/example</tt>, or e.g. <tt>mpirun -np 4 ./pm_simulation</tt>).
+</p>
+<p><b>The power spectrum of a catalogue</b> (<a href="https://github.com/HAWinther/FML/blob/master/FML/QuickStart/example/pofk.cpp" style="display: inline">pofk.cpp</a>). Your own particle type, distributed over the MPI tasks, and its power spectrum. The catalogue is uniformly random, so P(k) must be the shot noise.</p>
 <div style="text-align: center">
-  <div style="width:600px;display: inline-block;text-align: left">
-    <pre class="prettyprint">
-//==================================================================
-// Headers we need to include
-//==================================================================
-#include &lt;FML/FFTWGrid/FFTWGrid.h&gt;
-#include &lt;FML/MPIParticles/MPIParticles.h&gt;
-#include &lt;FML/Interpolation/ParticleGridInterpolation.h&gt;
-#include &lt;FML/Smoothing/SmoothingFourier.h&gt;
-#include &lt;FML/FriendsOfFriends/FoF.h&gt;
+  <div style="width:100%;display: inline-block;text-align: left">
+    <pre class="prettyprint" style="overflow-x:auto;white-space:pre;font-size:12px">
+// Quick start 1: the power spectrum of a particle catalogue.
+//
+// Your own particle type, distributed over the MPI tasks, and P(k) with cloud-in-cell assignment and interlacing. The
+// catalogue is uniformly random, so P(k) is the shot noise 1/n: we check that.
 #include &lt;FML/ComputePowerSpectra/ComputePowerSpectrum.h&gt;
-#include &lt;FML/RandomFields/NonLocalGaussianRandomField.h&gt;
-#include &lt;FML/LPT/DisplacementFields.h&gt;
-#include &lt;FML/NBody/NBody.h&gt;
+#include &lt;FML/MPIParticles/MPIParticles.h&gt;
+#include &lt;FML/RandomGenerator/RandomGenerator.h&gt;
 
-//==================================================================
-// The particles class
-//==================================================================
-template &lt;int NDIM&gt;
-class MyParticle {
-  double pos[NDIM];
-  double vel[NDIM];
-public:
-  double * get_pos() { return pos; }
-  double * get_vel() { return vel; }
-  constexpr int get_ndim() const { return NDIM; }
+#include &lt;cmath&gt;
+#include &lt;iostream&gt;
+
+// Any type with get_pos() (positions in the box [0,1)) works as a particle: no base class needed
+struct Particle {
+    double x[3];
+    double * get_pos() { return x; }
+    constexpr int get_ndim() const { return 3; }
 };
 
-//==================================================================
-// Initialization of the library, FFTW and MPI is automatically taken care of
-//==================================================================
-int main(){
+int main() {
+    // The same random catalogue on every task (box units)
+    const size_t Npart = 200000;
+    std::vector&lt;Particle&gt; catalogue(Npart);
+    FML::RANDOM::RandomGenerator rng(1234);
+    for (auto &amp; p : catalogue)
+        for (auto &amp; x : p.x)
+            x = rng.generate_uniform();
 
-  //==================================================================
-  // The dimension we are working in and an alias for the particle class
-  //==================================================================
-  const int NDIM = 3;
-  using Particle = MyParticle&lt;NDIM&gt;;
-  FML::PARTICLE::info&lt;Particle&gt;();
+    // Distribute it: every task keeps the particles in its part of the box
+    FML::PARTICLE::MPIParticles&lt;Particle&gt; part;
+    part.create(catalogue, 2 * Npart / FML::NTasks + 1000, FML::PARTICLE::Input::Replicated);
 
-  //==================================================================
-  // Create a regular set of 32^3 particles spread across tasks
-  // The local task is responsible for the x-domain [FML::xmin_domain, FML::xmax_domain) in [0,1)
-  //==================================================================
-  FML::PARTICLE::MPIParticles&lt;Particle&gt; part;
-  const int Npart_1D = 32;
-  const double buffer_factor = 2.0; // Allocate 2 times as many particles on each task
-  part.create_particle_grid(
-            Npart_1D,
-            buffer_factor,
-            FML::xmin_domain,
-            FML::xmax_domain);
-  part.info(); // Show info about the particle container
+    // P(k) on a 64^3 grid, CIC with interlacing, without subtracting the shot noise
+    const int Nmesh = 64;
+    FML::CORRELATIONFUNCTIONS::PowerSpectrumBinning&lt;3&gt; pofk(Nmesh / 2);
+    pofk.subtract_shotnoise = false;
+    FML::CORRELATIONFUNCTIONS::compute_power_spectrum&lt;3&gt;(
+        Nmesh, part.get_particles_ptr(), part.get_npart(), part.get_npart_total(), pofk, &quot;CIC&quot;, true);
 
-  //==================================================================
-  // Randomly change the coordinates of all the particles
-  // which will make some leave the local domain
-  //==================================================================
-  for (auto &amp; p : part) {
-      auto pos = FML::PARTICLE::GetPos(p);
-      auto vel = FML::PARTICLE::GetVel(p);
-      for(int idim = 0; idim &lt; NDIM; idim++) {
-        pos[idim] = (rand() % 1000) / 1000.0;
-        vel[idim] = 0.0;
-      }
-  }
-
-  //==================================================================
-  // Communicate so that all particles end up on the right task
-  //==================================================================
-  part.communicate_particles();
-
-  //==================================================================
-  // Compute the power-spectrum of the particles using interlacing for alias reduction
-  //==================================================================
-  const int Nmesh = 32;
-  const bool interlacing = true;
-  const std::string density_assignment_method = "CIC"; // NGP, CIC, TSC, PCS, PQS, ...
-  FML::CORRELATIONFUNCTIONS::PowerSpectrumBinning&lt;NDIM&gt; pofk(Nmesh / 2);
-  FML::CORRELATIONFUNCTIONS::compute_power_spectrum&lt;NDIM&gt;(
-            Nmesh,
-            part.get_particles_ptr(),
-            part.get_npart(),
-            part.get_npart_total(),
-            pofk,
-            density_assignment_method,
-            interlacing);
-
-  const double box = 100.0; // The physical size of the box
-  pofk.scale(box);          // To physical units
-
-  //==================================================================
-  // Compute a density field of the particles
-  //==================================================================
-  auto nleftright = FML::INTERPOLATION::get_extra_slices_needed_for_density_assignment(density_assignment_method);
-  FML::GRID::FFTWGrid&lt;NDIM&gt; density_field(Nmesh, nleftright.first, nleftright.second);
-  FML::INTERPOLATION::particles_to_grid&lt;NDIM, Particle&gt;(
-            part.get_particles_ptr(),
-            part.get_npart(),
-            part.get_npart_total(),
-            density_field,
-            density_assignment_method);
-
-  //==================================================================
-  // Transform density field to fourier space (FFTW real-to-complex)
-  //==================================================================
-  density_field.fftw_r2c();
-
-  //==================================================================
-  // Show info about the grid
-  //==================================================================
-  density_field.info();
-
-  //==================================================================
-  // Smooth the density field by multiplying by a fourier-space filter
-  //==================================================================
-  const double smoothing_scale = 0.01; // In units of the boxsize
-  const std::string smoothing_method = "gaussian";
-  FML::GRID::smoothing_filter_fourier_space(
-              density_field,
-              smoothing_scale,
-              smoothing_method);
-
-  //==================================================================
-  // Compute the 1LPT displacement field
-  //==================================================================
-  FML::GRID::FFTWGrid&lt;NDIM&gt; phi_1LPT_fourier;
-  std::array&lt;FML::GRID::FFTWGrid&lt;NDIM&gt;, NDIM&gt; psi_1LPT_real;
-  FML::COSMOLOGY::LPT::compute_1LPT_potential_fourier(
-              density_field,
-              phi_1LPT_fourier);
-  FML::COSMOLOGY::LPT::from_LPT_potential_to_displacement_vector&lt;NDIM&gt;(
-              phi_1LPT_fourier,
-              psi_1LPT_real);
-
-  // To free up the memory just call free
-  phi_1LPT_fourier.free();
-  for(auto &amp;g : psi_1LPT_real)
-    g.free();
-
-  //==================================================================
-  // Take a single (leapfrog) N-body time-step: compute the force,
-  // kick the velocities and drift the positions
-  //==================================================================
-  const double timestep = 1e-3; // dt_code = H0 dt / a^2
-  const double OmegaM = 0.3;
-  const double a = 1.0;
-  const double norm_poisson_equation = 1.5 * OmegaM * a;
-  FML::GRID::FFTWGrid&lt;NDIM&gt; density_nbody(Nmesh, nleftright.first, nleftright.second);
-  FML::INTERPOLATION::particles_to_grid&lt;NDIM, Particle&gt;(
-              part.get_particles_ptr(),
-              part.get_npart(),
-              part.get_npart_total(),
-              density_nbody,
-              density_assignment_method);
-  density_nbody.fftw_r2c();
-  std::array&lt;FML::GRID::FFTWGrid&lt;NDIM&gt;, NDIM&gt; force_real;
-  FML::NBODY::compute_force_from_density_fourier&lt;NDIM&gt;(
-              density_nbody,
-              force_real,
-              density_assignment_method,
-              norm_poisson_equation);
-  FML::NBODY::KickParticles&lt;NDIM&gt;(force_real, part, timestep, density_assignment_method);
-  FML::NBODY::DriftParticles&lt;NDIM&gt;(part, timestep);
-
-  //==================================================================
-  // Do Friend of Friend finding
-  //==================================================================
-  const double linking_length = 0.2;   // In units of the mean particle separation
-  const int n_min_FoF_group = 20;
-  const bool periodic_box = true;
-  const double buffer_size = 3.0 / box; // Buffer (in units of the box) we use to link across tasks
-
-  using FoFHalo = FML::FOF::FoFHalo&lt;Particle, NDIM&gt;;
-  std::vector&lt;FoFHalo&gt; FoFGroups;
-  FML::FOF::FriendsOfFriends&lt;Particle, NDIM&gt;(
-              part.get_particles_ptr(),
-              part.get_npart(),
-              linking_length,
-              n_min_FoF_group,
-              periodic_box,
-              buffer_size,
-              FoFGroups);
-
-  //==================================================================
-  // Generate a non-gaussian random field
-  //==================================================================
-  FML::GRID::FFTWGrid&lt;NDIM&gt; random_fourier_field(Nmesh);
-  FML::RANDOM::RandomGenerator rng;
-  const double fNL = 100.0;
-  const std::string type_of_fnl = "local";
-  const bool fix_amplitude = false; // Fix the norm and only do random phases?
-  std::function&lt;double(double)&gt; Pofk_of_kBox_over_volume = [&amp;](double kBox) {
-        if (kBox == 0.0) return 0.0;
-        double k = kBox / box;                        // k in physical units
-        double volume = std::pow(box, NDIM);          // Volume of the box in physical units
-        double pofk = 1e-6 * std::pow(1.0 / k, NDIM); // pofk in physical units
-        return pofk / volume;                         // Dimensionless P(k)/V
-  };
-  FML::RANDOM::NONGAUSSIAN::generate_nonlocal_gaussian_random_field_fourier(
-              random_fourier_field,
-              &amp;rng,
-              Pofk_of_kBox_over_volume,
-              fix_amplitude,
-              fNL,
-              type_of_fnl);
-
-  //==================================================================
-  // Compute the bispectrum
-  //==================================================================
-  const double kmin = 0.0;
-  const double kmax = 2.0 * M_PI * Nmesh/2;
-  const int nbin = 16;
-  FML::CORRELATIONFUNCTIONS::BispectrumBinning&lt;NDIM&gt; bofk(kmin, kmax, nbin);
-  FML::CORRELATIONFUNCTIONS::compute_bispectrum(
-              random_fourier_field,
-              bofk);
-  bofk.scale(box); // To physical units
-
-  //==================================================================
-  // Fourier transform the random field to real-space
-  //==================================================================
-  random_fourier_field.fftw_c2r();
-
+    // In a box of 1000 Mpc/h: k in h/Mpc, P in (Mpc/h)^3. The shot noise is V/N
+    const double box = 1000.0, shotnoise = box * box * box / double(Npart);
+    pofk.scale(box);
+    double mean = 0.0;
+    for (int i = 0; i &lt; pofk.n; i++)
+        mean += pofk.pofk[i] / shotnoise / pofk.n;
+    if (FML::ThisTask == 0) {
+        std::cout &lt;&lt; &quot;# k [h/Mpc]   P(k) [(Mpc/h)^3]   P / shot noise\n&quot;;
+        for (int i = 0; i &lt; pofk.n; i++)
+            std::cout &lt;&lt; pofk.kbin[i] &lt;&lt; &quot; &quot; &lt;&lt; pofk.pofk[i] &lt;&lt; &quot; &quot; &lt;&lt; pofk.pofk[i] / shotnoise &lt;&lt; &quot;\n&quot;;
+        std::cout &lt;&lt; &quot;Mean P / shot noise = &quot; &lt;&lt; mean &lt;&lt; &quot; (expected 1)\n&quot;;
+    }
+    return std::abs(mean - 1.0) &lt; 0.05 ? 0 : 1;
 }
 </pre>
+  </div>
 </div>
+<p><b>A particle-mesh simulation</b> (<a href="https://github.com/HAWinther/FML/blob/master/FML/QuickStart/example/pm_simulation.cpp" style="display: inline">pm_simulation.cpp</a>). 2LPT initial conditions, a leapfrog and the power spectrum today, for a scale-free spectrum in an Einstein&ndash;de Sitter universe where the largest scales must follow linear theory.</p>
+<div style="text-align: center">
+  <div style="width:100%;display: inline-block;text-align: left">
+    <pre class="prettyprint" style="overflow-x:auto;white-space:pre;font-size:12px">
+// Quick start 2: a particle-mesh N-body simulation in about 60 lines.
+//
+// A scale-free simulation in an Einstein-de Sitter universe (Omega_m = 1, P(k) ~ k^-2), where linear theory is
+// simple: the density grows as the scale factor a and H/H0 = a^-3/2. 2LPT initial conditions at a = 0.02, a leapfrog
+// with time steps in ln a, and the power spectrum today against linear theory, P(k, a) = P(k, a_ini) (a / a_ini)^2:
+// equal on the largest scales, above it on smaller scales where the growth is nonlinear. All lengths are in units of
+// the box, the time variable is dtau = H0 dt / a^2 and the velocities are v = dx/dtau.
+#include &lt;FML/ComputePowerSpectra/ComputePowerSpectrum.h&gt;
+#include &lt;FML/MPIParticles/MPIParticles.h&gt;
+#include &lt;FML/NBody/NBody.h&gt;
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;iostream&gt;
+
+// The particle type: what the algorithms need (position and velocity), nothing more
+struct Particle {
+    double pos[3]{}, vel[3]{};
+    double * get_pos() { return pos; }
+    double * get_vel() { return vel; }
+    constexpr int get_ndim() const { return 3; }
+};
+
+int main() {
+    const int Npart_1D = 128, Nmesh = 128, nsteps = 30;
+    const double aini = 0.02, aend = 1.0;
+
+    // Initial conditions: P(k)/V at aini as a function of k in units of 1/box, 2LPT, fixed amplitudes
+    const double A = 1e-6;
+    auto Pofk_over_volume = [&amp;](double kBox) { return kBox &gt; 0 ? A * std::pow(kBox / (2 * M_PI), -2) : 0.0; };
+    auto one = [](double) { return 1.0; };
+    const double vnorm = aini * aini * std::pow(aini, -1.5); // v = a^2 (H/H0) f_n Psi_n with f_1 = 1, f_2 = 2
+    FML::RANDOM::RandomGenerator rng(1234);
+    FML::PARTICLE::MPIParticles&lt;Particle&gt; part;
+    FML::NBODY::NBodyInitialConditions&lt;3, Particle&gt;(part, Npart_1D, 1.5, Nmesh, true, &amp;rng, one, Pofk_over_volume, 2,
+                                                    &quot;gaussian&quot;, 0.0, 1.0, 1.0 / aini - 1.0, {vnorm, 2 * vnorm});
+
+    // The power spectrum of the initial conditions (CIC with interlacing; no shot noise on the initial lattice)
+    auto power_spectrum = [&amp;]() {
+        FML::CORRELATIONFUNCTIONS::PowerSpectrumBinning&lt;3&gt; pofk(Nmesh / 2);
+        pofk.subtract_shotnoise = false;
+        FML::CORRELATIONFUNCTIONS::compute_power_spectrum&lt;3&gt;(
+            Nmesh, part.get_particles_ptr(), part.get_npart(), part.get_npart_total(), pofk, &quot;CIC&quot;, true);
+        return pofk;
+    };
+    const auto pofk_ini = power_spectrum();
+
+    // Leapfrog with steps uniform in ln a: positions at a_i, velocities half a step ahead. The force is computed at
+    // a_i, with the Poisson equation nabla^2 Phi = 1.5 Omega_m a delta; the time steps are the integrals of
+    // dtau = a^-3/2 da (drift) and of (a / a_i) a^-3/2 da (kick)
+    auto a_of = [&amp;](double i) { return aini * std::pow(aend / aini, std::clamp(i, 0.0, double(nsteps)) / nsteps); };
+    for (int i = 0; i &lt;= nsteps; i++) {
+        const double a = a_of(i), avel_old = a_of(i - 0.5), avel_new = a_of(i + 0.5), anew = a_of(i + 1);
+        auto nleftright = FML::INTERPOLATION::get_extra_slices(&quot;CIC&quot;);
+        FML::GRID::FFTWGrid&lt;3&gt; density(Nmesh, nleftright.first, nleftright.second);
+        FML::INTERPOLATION::particles_to_grid(
+            part.get_particles_ptr(), part.get_npart(), part.get_npart_total(), density, &quot;CIC&quot;);
+        density.fftw_r2c();
+        std::array&lt;FML::GRID::FFTWGrid&lt;3&gt;, 3&gt; force;
+        FML::NBODY::compute_force_from_density_fourier&lt;3&gt;(density, force, &quot;CIC&quot;, 1.5 * a);
+        FML::NBODY::KickParticles&lt;3&gt;(force, part, 2.0 / a * (std::sqrt(avel_new) - std::sqrt(avel_old)), &quot;CIC&quot;);
+        FML::NBODY::DriftParticles&lt;3, Particle&gt;(part, 2.0 * (1.0 / std::sqrt(a) - 1.0 / std::sqrt(anew)));
+    }
+
+    // The power spectrum today against linear theory
+    const auto pofk = power_spectrum();
+    double max_dev = 0.0;
+    if (FML::ThisTask == 0)
+        std::cout &lt;&lt; &quot;# k [2pi/box]   P(k) / P_linear(k)\n&quot;;
+    for (int i = 0; i &lt; pofk.n; i++) {
+        const double ratio = pofk.pofk[i] / (pofk_ini.pofk[i] * std::pow(aend / aini, 2));
+        if (FML::ThisTask == 0)
+            std::cout &lt;&lt; pofk.kbin[i] / (2 * M_PI) &lt;&lt; &quot; &quot; &lt;&lt; ratio &lt;&lt; &quot;\n&quot;;
+        if (pofk.kbin[i] &lt; 2 * M_PI * 2.5)
+            max_dev = std::max(max_dev, std::abs(ratio - 1.0));
+    }
+    if (FML::ThisTask == 0)
+        std::cout &lt;&lt; &quot;Largest scales (k &lt;= 2 x 2pi/box): |P/P_linear - 1| &lt;= &quot; &lt;&lt; max_dev &lt;&lt; &quot;\n&quot;;
+    return max_dev &lt; 0.05 ? 0 : 1;
+}
+</pre>
+  </div>
 </div>
-</p>
+<p><b>Slabs, pencils or a Peano&ndash;Hilbert curve</b> (<a href="https://github.com/HAWinther/FML/blob/master/FML/QuickStart/example/domains.cpp" style="display: inline">domains.cpp</a>). The same power spectrum with the particles on three different domains. The grid is made for the domain of the particles; particles on the Peano&ndash;Hilbert curve are assigned to a slab grid without being moved. The three results agree to rounding.</p>
+<div style="text-align: center">
+  <div style="width:100%;display: inline-block;text-align: left">
+    <pre class="prettyprint" style="overflow-x:auto;white-space:pre;font-size:12px">
+// Quick start 3: the same calculation on slabs, on pencils and with the particles on a Peano-Hilbert curve.
+//
+// A Domain says which MPI task owns which part of the box. The particles are distributed according to it, and the
+// grid is made for the domain of the particles: FFTWGrid on slabs, PencilGrid on pencils. Particles on a
+// Peano-Hilbert domain (load-balanced ranges of a space-filling curve) are assigned to a slab grid without moving
+// them. The power spectrum is the same in all three cases.
+#include &lt;FML/ComputePowerSpectra/ComputePowerSpectrum.h&gt;
+#include &lt;FML/Interpolation/DistributedDeposit.h&gt;
+#include &lt;FML/MPIParticles/MPIParticles.h&gt;
+#include &lt;FML/PencilDomain/PencilGrid.h&gt;
+#include &lt;FML/RandomGenerator/RandomGenerator.h&gt;
+
+#include &lt;cmath&gt;
+#include &lt;iostream&gt;
+
+struct Particle {
+    double x[3];
+    double * get_pos() { return x; }
+    constexpr int get_ndim() const { return 3; }
+};
+using Binning = FML::CORRELATIONFUNCTIONS::PowerSpectrumBinning&lt;3&gt;;
+const int Nmesh = 64;
+
+// P(k) of the particles with CIC on a grid of type Grid, made for the domain of the particles
+template &lt;template &lt;int&gt; class Grid&gt;
+Binning spectrum(FML::PARTICLE::MPIParticles&lt;Particle&gt; &amp; part) {
+    Binning pofk(Nmesh / 2);
+    FML::CORRELATIONFUNCTIONS::compute_power_spectrum&lt;3, Particle, Grid&gt;(
+        Nmesh, part.get_particles_ptr(), part.get_npart(), part.get_npart_total(), pofk, &quot;CIC&quot;, false, part.get_domain());
+    return pofk;
+}
+
+int main() {
+    // A clustered catalogue (random points displaced by two plane waves, in x and in y), the same on every task
+    std::vector&lt;Particle&gt; catalogue(200000);
+    FML::RANDOM::RandomGenerator rng(1234);
+    for (auto &amp; p : catalogue) {
+        for (auto &amp; x : p.x)
+            x = rng.generate_uniform();
+        p.x[0] = std::fmod(p.x[0] + 0.03 * std::sin(2 * M_PI * p.x[0]) + 1.0, 1.0);
+        p.x[1] = std::fmod(p.x[1] + 0.02 * std::sin(4 * M_PI * p.x[1]) + 1.0, 1.0);
+    }
+    const size_t nalloc = 2 * catalogue.size() / FML::NTasks + 1000;
+
+    // 1. Slabs (the default domain)
+    FML::PARTICLE::MPIParticles&lt;Particle&gt; slabs;
+    slabs.create(catalogue, nalloc, FML::PARTICLE::Input::Replicated);
+    auto p_slab = spectrum&lt;FML::GRID::FFTWGrid&gt;(slabs);
+
+    // 2. Pencils: x and y split over a 2D grid of tasks
+    FML::PARTICLE::MPIParticles&lt;Particle&gt; pencils(FML::pencil_domain());
+    pencils.create(catalogue, nalloc, FML::PARTICLE::Input::Replicated);
+    auto p_pencil = spectrum&lt;FML::GRID::PencilGrid&gt;(pencils);
+
+    // 3. Peano-Hilbert: the particles stay on their tasks; the density is assigned to a slab grid across domains
+    FML::PARTICLE::MPIParticles&lt;Particle&gt; hilbert(FML::Domain::uniform_peano_hilbert(FML::NTasks));
+    hilbert.create(catalogue, nalloc, FML::PARTICLE::Input::Replicated);
+    FML::GRID::FFTWGrid&lt;3&gt; density(Nmesh);
+    FML::INTERPOLATION::particles_to_grid_any_domain&lt;3, 2&gt;(
+        hilbert.get_particles_ptr(), hilbert.get_npart(), hilbert.get_npart_total(), density);
+    density.fftw_r2c();
+    FML::INTERPOLATION::deconvolve_window_function_fourier&lt;3&gt;(density, &quot;CIC&quot;);
+    Binning p_hilbert(Nmesh / 2);
+    FML::CORRELATIONFUNCTIONS::bin_up_power_spectrum&lt;3&gt;(density, p_hilbert);
+    for (int i = 0; i &lt; p_hilbert.n; i++) // subtract the shot noise as compute_power_spectrum does
+        p_hilbert.pofk[i] -= 1.0 / double(catalogue.size());
+    if (FML::ThisTask == 0)
+        for (int i = 0; i &lt; 4; i++)
+            std::cout &lt;&lt; &quot;k = &quot; &lt;&lt; i + 1 &lt;&lt; &quot; x 2pi/box: P(k) on slabs &quot; &lt;&lt; p_slab.pofk[i] &lt;&lt; &quot;, pencils &quot; &lt;&lt; p_pencil.pofk[i]
+                      &lt;&lt; &quot;, Peano-Hilbert &quot; &lt;&lt; p_hilbert.pofk[i] &lt;&lt; &quot;\n&quot;;
+
+    double max_diff = 0.0;
+    for (int i = 0; i &lt; p_slab.n; i++)
+        max_diff = std::max({max_diff, std::abs(p_pencil.pofk[i] - p_slab.pofk[i]) / std::abs(p_slab.pofk[i]),
+                             std::abs(p_hilbert.pofk[i] - p_slab.pofk[i]) / std::abs(p_slab.pofk[i])});
+    if (FML::ThisTask == 0)
+        std::cout &lt;&lt; &quot;Largest relative difference between the three: &quot; &lt;&lt; max_diff &lt;&lt; &quot;\n&quot;;
+    return max_diff &lt; 1e-8 ? 0 : 1;
+}
+</pre>
+  </div>
+</div>
+
+
+<hr/>
+<header class="entry-header text-center">
+  <h1 class="entry-title" id="SiteMap">Site map</h1>
+</header>
+<hr/>
+
+<?php
+include_once(__DIR__ . '/pages.php');
+$fml_n = 0;
+foreach ($FML_PAGES as $group)
+  $fml_n += count($group[2]);
+echo "<p class=\"fml-sitemap-root\">FML &middot; " . count($FML_PAGES) . " areas &middot; " . $fml_n . " pages &middot; <a href=\"documentation.php\" style=\"display: inline\">full list</a> &middot; <a href=\"main.pdf\" style=\"display: inline\">the book</a></p>\n";
+echo "<div class=\"fml-sitemap\">\n";
+foreach ($FML_PAGES as $group) {
+  echo "  <details open>\n    <summary>" . $group[1] . " <span class=\"count\">(" . count($group[2]) . ")</span></summary>\n    <ul class=\"tree\">\n";
+  foreach ($group[2] as $page)
+    echo "      <li><a href=\"" . $page[0] . "\" title=\"" . strip_tags(html_entity_decode($page[1], ENT_QUOTES | ENT_HTML5, 'UTF-8')) . "\">" . $page[2] . "</a><span class=\"desc\">" . $page[3] . "</span></li>\n";
+  echo "    </ul>\n  </details>\n";
+}
+echo "</div>\n";
+?>

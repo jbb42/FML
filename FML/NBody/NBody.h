@@ -13,6 +13,8 @@
 #include <FML/FFTWGrid/GridInterface.h>
 #include <FML/Global/Global.h>
 #include <FML/NBody/ForceOptions.h>
+#include <FML/NBody/LatticeGreensFunction.h>
+#include <FML/Interpolation/DistributedDeposit.h>
 #include <FML/Interpolation/ParticleGridInterpolation.h>
 #include <FML/LPT/DisplacementFields.h>
 #include <FML/MPIParticles/MPIParticles.h>
@@ -64,6 +66,13 @@ namespace FML {
                            double delta_time,
                            std::string interpolation_method,
                            double velocity_scale = 1.0);
+
+        template <int N, class T, template <int> class Grid = FFTWGrid>
+        void KickParticlesAnyDomain(std::array<Grid<N>, N> & force_grid,
+                                    MPIParticles<T> & part,
+                                    double delta_time,
+                                    std::string interpolation_method,
+                                    double velocity_scale = 1.0);
 
         /// v -> velocity_scale * v for all the particles
         template <int N, class T>
@@ -151,8 +160,10 @@ namespace FML {
         }
 
         /// @brief The same step for any grid (FFTWGrid, PencilGrid, ...): density_grid_real is the work grid, made
-        /// with the layout to use and the extra cells of the method (get_extra_slices). The particles must be on its
-        /// domain (FML::GRID::particle_domain_of(grid); e.g. part.set_domain(...) first)
+        /// with the layout to use and the extra cells of the method (get_extra_slices). Particles on the partition of
+        /// the grid (FML::GRID::particle_domain_of(grid)) are deposited and kicked locally; particles on another
+        /// domain (e.g. a PeanoHilbertDomain) with the deposit and interpolation for any domain
+        /// (Interpolation/DistributedDeposit.h)
         template <int N, class T, template <int> class Grid>
         void KickDriftKickNBodyStep(Grid<N> density_grid_real,
                                     MPIParticles<T> & part,
@@ -161,18 +172,33 @@ namespace FML {
                                     double norm_poisson_equation,
                                     const ForceOptions & options = {}) {
             options.validate();
-            assert_mpi(part.get_domain() == FML::GRID::particle_domain_of(density_grid_real),
-                       "[KickDriftKickNBodyStep] The particles are not on the domain of the grid");
+            const bool local = FML::same_partition(part.get_domain(), density_grid_real.decomposition());
 
             const bool periodic_box = true;
 
             // Particles -> density field
-            density_grid_real.set_grid_status_real(true);
-            FML::INTERPOLATION::particles_to_grid<N, T>(part.get_particles_ptr(),
-                                                        part.get_npart(),
-                                                        part.get_npart_total(),
-                                                        density_grid_real,
-                                                        density_assignment_method);
+            auto deposit = [&]() {
+                density_grid_real.set_grid_status_real(true);
+                if (local)
+                    FML::INTERPOLATION::particles_to_grid<N, T>(part.get_particles_ptr(),
+                                                                part.get_npart(),
+                                                                part.get_npart_total(),
+                                                                density_grid_real,
+                                                                density_assignment_method);
+                else
+                    FML::INTERPOLATION::particles_to_grid_any_domain<N, T>(part.get_particles_ptr(),
+                                                                           part.get_npart(),
+                                                                           part.get_npart_total(),
+                                                                           density_grid_real,
+                                                                           density_assignment_method);
+            };
+            auto kick = [&](std::array<Grid<N>, N> & force_real, double dt) {
+                if (local)
+                    KickParticles<N, T, Grid>(force_real, part, dt, density_assignment_method);
+                else
+                    KickParticlesAnyDomain<N, T, Grid>(force_real, part, dt, density_assignment_method);
+            };
+            deposit();
 
             // Density field -> force
             std::array<Grid<N>, N> force_real;
@@ -183,17 +209,13 @@ namespace FML {
                                                      options);
 
             // Update velocity of particles
-            KickParticles<N, T, Grid>(force_real, part, delta_time * 0.5, density_assignment_method);
+            kick(force_real, delta_time * 0.5);
 
             // Move particles (this does communication)
             DriftParticles<N, T>(part, delta_time, periodic_box);
 
             // Particles -> density field
-            FML::INTERPOLATION::particles_to_grid<N, T>(part.get_particles_ptr(),
-                                                        part.get_npart(),
-                                                        part.get_npart_total(),
-                                                        density_grid_real,
-                                                        density_assignment_method);
+            deposit();
 
             // Density field -> force
             compute_force_from_density_real<N, Grid>(density_grid_real,
@@ -203,7 +225,7 @@ namespace FML {
                                                      options);
 
             // Update velocity of particles
-            KickParticles<N, T, Grid>(force_real, part, delta_time * 0.5, density_assignment_method);
+            kick(force_real, delta_time * 0.5);
         }
 
         //===================================================================================
@@ -287,7 +309,8 @@ namespace FML {
         /// Different choices for what kernel to use for \f$ \nabla / \nabla^2\f$ are available through ForceOptions.
         /// Fiducial choice is the continuous greens function \f$ D^2 =-k^2\f$, and gradient \f$ D = i\vec{k}\f$. We can
         /// also choose to deconvole the density assignment and force interpolation (ala Gadget). Set
-        /// ForceOptions::deconvolve to enable this.
+        /// ForceOptions::deconvolve to enable this. With a force grid finer than the particle grid (particles of a
+        /// lattice on grid nodes) use a discrete gradient kernel; see the warning in ForceOptions.h.
         ///
         /// @tparam N The dimension of the grid
         ///
@@ -322,7 +345,8 @@ namespace FML {
         /// Different choices for what kernel to use for \f$ \nabla / \nabla^2\f$ are available through ForceOptions.
         /// Fiducial choice is the continuous greens function \f$ D^2 =-k^2\f$, and gradient \f$ D = i\vec{k}\f$. We can
         /// also choose to deconvole the density assignment and force interpolation (ala Gadget). Set
-        /// ForceOptions::deconvolve to enable this.
+        /// ForceOptions::deconvolve to enable this. With a force grid finer than the particle grid (particles of a
+        /// lattice on grid nodes) use a discrete gradient kernel; see the warning in ForceOptions.h.
         ///
         /// @tparam N The dimension of the grid
         ///
@@ -413,6 +437,8 @@ namespace FML {
                     const int nover2 = Nmesh / 2;
                     const int nover2plus1 = Nmesh / 2 + 1;
                     const double twopi = 2.0 * M_PI;
+                    if (options.lattice_greens)
+                        options.lattice_greens->prepare(Local_x_start, Local_nx);
                 // OpenMP over the rows (islice, iy): a task can have fewer slices than threads
 #ifdef USE_OMP
 #pragma omp parallel for collapse(2)
@@ -444,9 +470,11 @@ namespace FML {
                                 value *=
                                     greens_function_laplace_operator_fourier<N>(kmag2, kvec, Nmesh, LAPLACE_KERNEL);
                             }
+                            if (options.lattice_greens)
+                                value *= options.lattice_greens->correction(k_vec_integer);
                             if (DECONVOLVE) {
                                 double W = window_table(kvec);
-                                value /= (W * W);
+                                value /= (options.deconvolve_window_power == 2 ? W * W : (options.deconvolve_window_power == 1 ? W : 1.0));
                             }
                             for (int idim = 0; idim < N; idim++) {
                                 force_real[idim].set_fourier_from_index(
@@ -462,6 +490,9 @@ namespace FML {
                     force_real[idim].fftw_c2r();
                 return;
                 }
+
+            if (options.lattice_greens and N != 3)
+                throw std::runtime_error("[compute_force_from_density_fourier] lattice_greens is 3D only");
 
             // Loop over all local fourier grid cells
 #ifdef USE_OMP
@@ -498,10 +529,16 @@ namespace FML {
                         value *= greens_function_laplace_operator_fourier<N>(kmag2, kvec, Nmesh, LAPLACE_KERNEL);
                     }
 
+                    // The lattice-calibrated factor (3D only)
+                    if constexpr (N == 3)
+                        if (options.lattice_greens)
+                            value *= options.lattice_greens->correction(
+                                {int(k_vec_integer[0]), int(k_vec_integer[1]), int(k_vec_integer[2])});
+
                     // Deconvolve the density assignment?
                     if (DECONVOLVE) {
                         double W = window_function(kvec);
-                        value /= (W * W);
+                        value /= (options.deconvolve_window_power == 2 ? W * W : (options.deconvolve_window_power == 1 ? W : 1.0));
                     }
 
                     // Apply kernel for D to get force so in the end we have
@@ -633,6 +670,45 @@ namespace FML {
                                 velocity_scale);
         }
 
+        /// @brief As KickParticles (v -> velocity_scale v - F delta_time) for particles on any task (e.g. a
+        /// PeanoHilbertDomain): the force is gathered from the tasks that hold its cells
+        /// (interpolate_grids_to_particles_any_domain). Collective
+        template <int N, class T, template <int> class Grid>
+        void KickParticlesAnyDomain(std::array<Grid<N>, N> & force_grid,
+                                    MPIParticles<T> & part,
+                                    double delta_time,
+                                    std::string interpolation_method,
+                                    double velocity_scale) {
+            static_assert(FML::PARTICLE::has_get_vel<T>(),
+                          "[KickParticlesAnyDomain] Particle must have velocity to use this method");
+            T * p = part.get_particles_ptr();
+            const size_t NumPart = part.get_npart();
+            std::array<const Grid<N> *, N> grids;
+            for (int idim = 0; idim < N; idim++)
+                grids[idim] = &force_grid[idim];
+            std::vector<std::array<double, N>> force;
+            FML::INTERPOLATION::interpolate_grids_to_particles_any_domain<N, N, T, Grid>(grids,
+                                                                                         p,
+                                                                                         NumPart,
+                                                                                         force,
+                                                                                         interpolation_method);
+            double max_dvel = 0.0;
+            for (size_t i = 0; i < NumPart; i++) {
+                auto * vel = FML::PARTICLE::GetVel(p[i]);
+                for (int idim = 0; idim < N; idim++) {
+                    // (the force rounded to the grid value type, as in KickParticles)
+                    const double dvel = -double(FML::GRID::FloatType(force[i][idim])) * delta_time;
+                    max_dvel = std::max(max_dvel, std::abs(dvel));
+                    if (velocity_scale != 1.0)
+                        vel[idim] *= velocity_scale;
+                    vel[idim] += dvel;
+                }
+            }
+            FML::MaxOverTasks(&max_dvel);
+            if (FML::ThisTask == 0)
+                std::cout << "[Kick] Max delta_vel : " << max_dvel << "\n";
+        }
+
         template <int N, class T>
         void ScaleVelocities(T * p, size_t NumPart, double velocity_scale) {
             if (velocity_scale == 1.0)
@@ -722,6 +798,20 @@ namespace FML {
                 std::cout << "[Kick] Max delta_vel : " << max_dvel << "\n";
         }
 
+        /// Options of the LPT fields of NBodyInitialConditions
+        struct LPTInitialConditionsOptions {
+            /// Dealiasing of the nonlinear (2LPT, 3LPT) sources: Padding computes them on a 3N/2 (2LPT) or 2N (3LPT)
+            /// work mesh, so the products of the modes do not alias back onto the grid (LPT/Dealiasing.h)
+            FML::COSMOLOGY::LPT::Dealiasing dealiasing{FML::COSMOLOGY::LPT::Dealiasing::None};
+            /// Optional factors, functions of \f$ kB \f$, that multiply the 2LPT, 3LPTa and 3LPTb potentials. The
+            /// potentials are made with the Einstein-de Sitter growth factors (D2 = -3/7 D1^2, D3a = -1/3 D1^3,
+            /// D3b = 5/21 D1^3); with these factors the displacements, the velocities and the returned potentials
+            /// have the growth factors of the model at zini instead (e.g. D2(k, zini) / (-3/7 D1(k, zini)^2))
+            std::function<double(double)> potential_norm_2LPT_of_kBox{nullptr};
+            std::function<double(double)> potential_norm_3LPTa_of_kBox{nullptr};
+            std::function<double(double)> potential_norm_3LPTb_of_kBox{nullptr};
+        };
+
         template <int N, class T, template <int> class Grid = FFTWGrid>
         void NBodyInitialConditions(MPIParticles<T> & part,
                                     int Npart_1D,
@@ -738,7 +828,8 @@ namespace FML {
                                     const FML::GRID::non_deduced_t<Grid<N>> * delta_fourier_2LPT_source = nullptr,
                                     const FML::GRID::non_deduced_t<Grid<N>> * delta_fourier_1LPT_stored = nullptr,
                                     const FML::GRID::non_deduced_t<Grid<N>> * mass_contrast_fourier = nullptr,
-                                    std::function<double(double)> velocity_norm_2LPT_of_kBox = nullptr);
+                                    std::function<double(double)> velocity_norm_2LPT_of_kBox = nullptr,
+                                    const LPTInitialConditionsOptions & lpt_options = {});
 
         //=====================================================================
         /// @brief Generate particles from a given power-spectrum using Lagrangian perturbation theory.
@@ -871,6 +962,8 @@ namespace FML {
         /// @param[in] velocity_norm_2LPT_of_kBox Optional. As velocity_norm_1LPT_of_kBox for the 2LPT velocity
         /// (instead of velocity_norms[1]): \f$ v_{\rm 2LPT}(k) = {\rm norm}(k) \Psi_{\rm 2LPT}(k) \f$ with \f$ k \f$
         /// the wavenumber of the 2LPT field
+        /// @param[in] lpt_options Optional. Dealiasing of the nonlinear LPT sources and factors that give the 2LPT and
+        /// 3LPT fields the growth factors of the model (see LPTInitialConditionsOptions)
         ///
         //=====================================================================
         template <int N, class T, template <int> class Grid>
@@ -889,7 +982,8 @@ namespace FML {
                                     const FML::GRID::non_deduced_t<Grid<N>> * delta_fourier_2LPT_source,
                                     const FML::GRID::non_deduced_t<Grid<N>> * delta_fourier_1LPT_stored,
                                     const FML::GRID::non_deduced_t<Grid<N>> * mass_contrast_fourier,
-                                    std::function<double(double)> velocity_norm_2LPT_of_kBox) {
+                                    std::function<double(double)> velocity_norm_2LPT_of_kBox,
+                                    const LPTInitialConditionsOptions & lpt_options) {
 
             T tmp{};
             if (FML::ThisTask == 0) {
@@ -987,7 +1081,8 @@ namespace FML {
                 // Generate the 2LPT potential phi_2LPT = -1/2k^2 F[phi_ii phi_jj - phi_ij^2]
                 FML::COSMOLOGY::LPT::compute_2LPT_potential_fourier(
                     delta_fourier_2LPT_source ? *delta_fourier_2LPT_source : delta_fourier,
-                    phi_2LPT);
+                    phi_2LPT,
+                    lpt_options.dealiasing);
             } else if (LPT_order == 3) {
                 // Generate the 3LPT potentials phi_3LPTa, phi_3LPTb plus 3LPT curl term
                 // We ignore the curl term in this implementation for simplicity
@@ -999,7 +1094,35 @@ namespace FML {
                                                                        phi_3LPTa,
                                                                        phi_3LPTb,
                                                                        phi_3LPT_Avec_fourier,
-                                                                       ignore_3LPT_curl_term);
+                                                                       ignore_3LPT_curl_term,
+                                                                       lpt_options.dealiasing);
+            }
+
+            // The growth factors of the model at zini instead of the Einstein-de Sitter ones (lpt_options)
+            auto scale_potential = [&](Grid<N> & phi, const std::function<double(double)> & norm_of_kBox) {
+                if (not norm_of_kBox or phi.get_nmesh() == 0)
+                    return;
+#ifdef USE_OMP
+#pragma omp parallel for
+#endif
+                for (FML::IndexIntType irow = 0; irow < phi.get_local_nrows_fourier(); irow++) {
+                    [[maybe_unused]] double kmag;
+                    [[maybe_unused]] std::array<double, N> kvec;
+                    for (auto && fourier_index : phi.get_fourier_range_of_rows(irow, irow + 1)) {
+                        phi.get_fourier_wavevector_and_norm_by_index(fourier_index, kvec, kmag);
+                        if (kmag == 0.0)
+                            continue;
+                        phi.set_fourier_from_index(fourier_index,
+                                                   phi.get_fourier_from_index(fourier_index) *
+                                                       FML::GRID::FloatType(norm_of_kBox(kmag)));
+                    }
+                }
+            };
+            if (LPT_order >= 2)
+                scale_potential(phi_2LPT, lpt_options.potential_norm_2LPT_of_kBox);
+            if (LPT_order >= 3) {
+                scale_potential(phi_3LPTa, lpt_options.potential_norm_3LPTa_of_kBox);
+                scale_potential(phi_3LPTb, lpt_options.potential_norm_3LPTb_of_kBox);
             }
 
             //================================================================
@@ -1623,7 +1746,7 @@ namespace FML {
                         potential_deconvolved.get_fourier_wavevector_and_norm2_by_index(fourier_index, kvec, kmag2);
                         const double W = window_table(kvec);
                         auto value = potential_deconvolved.get_fourier_from_index(fourier_index);
-                        value /= (W * W);
+                        value /= (options.deconvolve_window_power == 2 ? W * W : (options.deconvolve_window_power == 1 ? W : 1.0));
                         potential_deconvolved.set_fourier_from_index(fourier_index, value);
                     }
                 }
@@ -1773,24 +1896,23 @@ namespace FML {
                     break;
                 }
                 case DISCRETE_GREENS_FUNCTION_FROM_FOUR_POINT: {
-                    double sum2 = 0.0;
+                    // The standard 4th-order (5-point) stencil for D^2 in each direction,
+                    // [-phi(i+2) + 16 phi(i+1) - 30 phi(i) + 16 phi(i-1) - phi(i-2)] / (12 dx^2), i.e. in Fourier space
+                    // D^2 = -(15 - 16 cos(k dx) + cos(2 k dx)) / (6 dx^2) = -k^2 (1 + O(k dx)^4): the 4th-order
+                    // counterpart of the 3-point stencil of discrete_2pt. It used to be minus the square of the
+                    // 4-point gradient, which vanishes at the Nyquist frequency: the potential of the modes near it was
+                    // up to ~10^4 times too large and simulations with this kernel blew up (backlog item 59).
+                    // The stencil vanishes only for k = 0 (at the Nyquist frequency it is 32 / (6 dx^2) per direction)
+                    double sum = 0.0;
                     for (int idim = 0; idim < NDIM; idim++) {
-                        double _sin = std::sin(kvec[idim] * dx);
-                        double _cos = std::cos(kvec[idim] * dx);
-                        // D^2 = -(D4)^2 with the 4-point gradient D4 = (8 sin(k dx) - sin(2k dx)) / (6 dx) (see
-                        // gradient_kernel_fourier) = sin(k dx) (4 - cos(k dx)) / (3 dx) so that
-                        // D4^2 = sin^2 (16 - 8cos + cos^2) / (9 dx^2) = sin^2 (9 - 8(cos - 1) - sin^2) / (9 dx^2)
-                        sum2 += _sin * _sin * (9.0 - 8.0 * (_cos - 1.0) - _sin * _sin);
+                        const double kdx = kvec[idim] * dx;
+                        sum += 15.0 - 16.0 * std::cos(kdx) + std::cos(2.0 * kdx);
                     }
-                    // D4 vanishes not only for k = 0, but also when every component is 0 or the Nyquist frequency
-                    // (sin(k dx) = 0 up to rounding): we set the potential of these modes to zero (as for k = 0).
-                    // Otherwise sum2 (before the factor 1/(9 dx^2) below) is at least ~ 9 (2pi/Nmesh)^2 > 1e-16 for any
-                    // Nmesh < 10^9, while rounding gives sum2 ~ 1e-31 for these modes. They are self-conjugate
-                    // modes where the gradient is (numerically) zero so this does not change the force.
-                    if (sum2 < 1e-20)
+                    // For k = 0 the sum is zero up to rounding; otherwise it is at least ~ 6 (2pi/Nmesh)^2 > 1e-16 for
+                    // any Nmesh < 10^8
+                    if (sum < 1e-20)
                         return 0.0;
-                    sum2 *= 1.0 / (9.0 * dx * dx);
-                    return -1.0 / sum2;
+                    return -6.0 * dx * dx / sum;
                     break;
                 }
                 default: {
@@ -1985,7 +2107,8 @@ namespace FML {
                                                       long long int id_offset,
                                                       bool store_cb_LPT_fields = false,
                                                       std::function<double(double)> mass_contrast_of_kBox = nullptr,
-                                                      std::function<double(double)> velocity_norm_2LPT_of_kBox = nullptr) {
+                                                      std::function<double(double)> velocity_norm_2LPT_of_kBox = nullptr,
+                                                      const LPTInitialConditionsOptions & lpt_options = {}) {
             std::array<double, NDIM> shift_vec;
             shift_vec.fill(lattice_shift);
 
@@ -2026,7 +2149,8 @@ namespace FML {
                                                         LPT_order >= 2 ? &delta_total : nullptr,
                                                         store_cb_LPT_fields ? &delta_total : nullptr,
                                                         mass_contrast_of_kBox ? &mass_contrast : nullptr,
-                                                        velocity_norm_2LPT_of_kBox);
+                                                        velocity_norm_2LPT_of_kBox,
+                                                        lpt_options);
 
             for (auto & p : particles) {
                 auto * pos = FML::PARTICLE::GetPos(p);

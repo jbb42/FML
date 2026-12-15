@@ -9,11 +9,12 @@
 <a href="documentation.php">Back to the documentation</a><br>
 <a href="#Overview">1. Classical 1LPT, 2LPT and 3LPT</a><br>
 <a href="#ArbitraryOrder">2. Arbitrary-order EdS LPT</a><br>
-<a href="#Methods">3. Methods we provide</a><br>
-<a href="#Growth">4. Growth factors</a><br>
-<a href="#Recon">5. Reconstruction</a><br>
-<a href="#Dealias">6. Dealiasing the 2LPT and 3LPT sources</a><br>
-<a href="#SixthOrder">Sixth-order checks and plane-wave cancellation</a><br>
+<a href="#SixthOrder">3. Sixth-order checks and plane-wave cancellation</a><br>
+<a href="#Methods">4. Methods we provide</a><br>
+<a href="#Growth">5. Growth factors</a><br>
+<a href="#Recon">6. Reconstruction</a><br>
+<a href="#Dealias">7. Dealiasing the 2LPT and 3LPT sources</a><br>
+<a href="#BigBang">8. Initial conditions from the Big Bang (StepFromBigBang)</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -27,6 +28,10 @@
   </a>
   <figcaption><strong>From ripples to structure.</strong> Conceptual progression from small primordial density perturbations to sheets, filaments and collapsed nodes; stages are illustrative, not a calibrated simulation. <span class="cinematic-credit">AI-generated concept illustration.</span></figcaption>
 </figure>  
+
+<p>
+This page is about Lagrangian displacement fields on a grid, for initial conditions, COLA and reconstruction. Analytic one-loop LPT predictions for power spectra (Zel'dovich, CLEFT and redshift-space LPT) are on the <a href="perturbationtheory.php#HybridBias" style="display: inline">perturbation-theory page</a>.
+</p>
 
 <p>
 The established scale-independent and scale-dependent routines live in <tt>FML/LPT/DisplacementFields.h</tt>. They compute displacement and velocity fields through third order for initial conditions, COLA, reconstruction and analysis. They include the third-order transverse contribution; optional Fourier padding removes aliasing from the quadratic and cubic sources. This established interface remains the one used by SimulationCode and COLA. The separate arbitrary-order EdS engine is documented below.
@@ -92,7 +97,7 @@ At each order the divergence and curl sources are built from the full displaceme
 $$\begin{aligned}
 d_n\equiv\nabla\!\cdot\Psi_n={}&-\frac12\sum_{r+s=n}M_{rs}\left(1-\frac{4rs}{(2n+3)(n-1)}\right)Q(A^{(r)},A^{(s)})\\
 &-\frac16\sum_{r+s+t=n}M_{rst}\left(1-\frac{4(rs+st+tr)}{(2n+3)(n-1)}\right)R(A^{(r)},A^{(s)},A^{(t)}),\\
-c_n\equiv\nabla\!\times\Psi_n={}&\sum_{r+s=n,\,r<s}\frac{s-r}{n}K(A^{(r)},A^{(s)}).
+c_n\equiv\nabla\!\times\Psi_n={}&\sum_{r+s=n,\,r\lt s}\frac{s-r}{n}K(A^{(r)},A^{(s)}).
 \end{aligned}$$
 <p>
 Pair/triple sums use the corresponding symmetry multiplicities. A Fourier Helmholtz inversion recovers each vector coefficient from its divergence and curl. The independent sparse reference and low-order checks validate coefficient agreement through order six in double precision, including transverse feedback and nonlinear intermediate modes that later return to the requested output band.
@@ -325,3 +330,64 @@ compute_3LPT_displacement_field&lt;3&gt;(delta, psi, velocity, dlogDdt, false, D
 <p>
 <tt>LPT/GrowthHistory.h</tt> exposes $D_1$, $D_2$ and their growth rates for the shared <a href="nbody.php#ForceOptions" style="display: inline">time-stepping coefficients</a>.
 </p>
+
+<header class="entry-header text-center">
+  <h1 class="entry-title" id="BigBang">Initial conditions from the Big Bang</h1>
+</header>
+<hr/>
+
+<p>
+<tt>StepFromBigBang</tt> makes initial conditions by time stepping instead of displacing the particles with $n$LPT (<a href="https://arxiv.org/abs/2309.10865" style="display: inline">List, Hahn &amp; Rampf 2024</a>). The particles start on the lattice with the Zel'dovich displacement and velocity at $a \simeq 0$. A few steps that are exact for the LPT growing mode, for any step size, move them to the initial redshift. In growth time with $s = \ln D$ and $\boldsymbol u = d\boldsymbol x/ds$ the equations of motion are $\boldsymbol x' = \boldsymbol u$, $\boldsymbol u' = -\tfrac12\boldsymbol u + \tfrac32\boldsymbol G$. On the growing mode the force at the particle is
+$$\boldsymbol G = \sum_n c_n D^n \boldsymbol\Psi_n,\qquad c_n = \frac{n(2n+1)}{3}\quad(1,\ 10/3,\ 7,\ \ldots).$$
+This holds for the particle system with whatever force is used. The steps therefore follow the growing mode of the discrete system, which near the particle Nyquist frequency is not continuous LPT, and there is no aliasing from products on a grid.
+</p>
+<p>
+Three schemes:
+</p>
+<ul>
+<li><tt>bullfrog</tt>: exact for 2LPT (BullFrog), one force per step.</li>
+<li><tt>lpt3</tt>: exact for 3LPT. It uses that the third-order force splits as $\mathcal F_3[\boldsymbol\Psi_1^3] = 6\boldsymbol\Psi_{3a} + \tfrac{21}{5}\boldsymbol\Psi_{3b} + 7\boldsymbol\Psi_{3c}$ and $2\mathcal F_2[\boldsymbol\Psi_1,\boldsymbol\Psi_2] = \tfrac95\boldsymbol\Psi_{3b}$. The first step takes forces at the Zel'dovich configuration at $s_1 = \tfrac{7}{54}D_1$ and at a corrected 2LPT configuration at $s_2 = \tfrac{7}{18}D_1$ (EdS; a small root solve in general), which makes the positions exact including the transverse term. Two forces per step.</li>
+<li><tt>hybrid</tt>: scale-dependent FastPM steps (each mode follows its own $D(k, a)$), then BullFrog. For massive neutrinos and $G_{\rm eff}(k,a)$.</li>
+</ul>
+<p>
+With $64^3$ particles and the exact force, at 4 force evaluations the error in the beyond-Zel'dovich displacement is $3.3\times10^{-3}$ for <tt>lpt3</tt> against $1.1\times10^{-2}$ for BullFrog (smooth field, $\sigma = 0.3$). That holds in EdS and in $\Lambda$CDM with radiation from $z = 10^6$. On the full band a single BullFrog step is already more accurate than 2LPT or 3LPT initial conditions at the same redshift, because it follows the growing mode of the particle system near the particle Nyquist frequency.
+</p>
+<p>
+<b>Steps from the Big Bang against $n$LPT initial conditions.</b> List, Hahn &amp; Rampf found that one step from $a = 0$ to $z = 18$ is more accurate than 2LPT at $z = 18$. With their cosmology ($\Omega_m = 0.3$, $\sigma_8 = 0.8$, Eisenstein-Hu spectrum) and particle spacing ($0.195$ Mpc/$h$), the exact force and a converged N-body reference, the errors in units of the beyond-Zel'dovich displacement are:
+</p>
+<table class="table table-striped table-condensed">
+<tr><th>scales</th><th>2LPT IC</th><th>3LPT IC</th><th>1 BullFrog step</th><th>1 <tt>lpt3</tt> step (3 forces)</th></tr>
+<tr><td>all</td><td>0.34</td><td>0.32</td><td>0.13</td><td>0.059</td></tr>
+<tr><td>$k &lt; k_{\rm Ny}$</td><td>0.23</td><td>0.19</td><td>0.069</td><td>0.028</td></tr>
+<tr><td>$k &lt; k_{\rm Ny}/2$</td><td>0.14</td><td>0.036</td><td>0.035</td><td>0.012</td></tr>
+</table>
+<p>
+The claim holds, and one <tt>lpt3</tt> step also beats 3LPT (3&times; on large scales, 5-7&times; over the full band). A step exact to order $n$ evaluates the force at configurations containing higher orders, so it carries part of the next order; and it follows the particle system, which near the particle Nyquist frequency is not continuous LPT, an error $n$LPT initial conditions have at every order. The residual <i>to 3LPT</i> is therefore only meaningful well below $k_{\rm Ny}$. After shell crossing <tt>lpt3</tt> is worse than both. One or two <tt>lpt3</tt> steps give initial conditions more accurate than 3LPT for three or four force evaluations; one BullFrog step is the cheaper option and already beats 2LPT and 3LPT over the full band.
+</p>
+<figure class="science-figure">
+  <img src="images/sfbb_convergence.png" loading="lazy" decoding="async" alt="Six panels of position error against the number of force evaluations for BullFrog and lpt3, for smooth and full-band fields with sigma 0.1, 0.3 and 1; both converge, lpt3 faster on smooth fields before shell crossing, and both beat 2LPT and 3LPT initial conditions">
+  <figcaption>Position error in units of the beyond-Zel'dovich displacement against the number of force evaluations, from $D = 0$ ($64^3$ particles, EdS, exact force). Top: a smooth field ($k &lt; k_{\rm Ny}/4$); bottom: the full band. The reference is 64 BullFrog steps (grey: its uncertainty); horizontal lines are 2LPT and 3LPT initial conditions.</figcaption>
+</figure>
+<figure class="science-figure">
+  <img src="images/sfbb_order.png" loading="lazy" decoding="async" alt="Error of one step against the final sigma: BullFrog scales as sigma, lpt3 as sigma squared, both reaching order one at shell crossing">
+  <figcaption>One step from $D = 0$ for a smooth field: the error of BullFrog scales as $\sigma_\delta$, that of <tt>lpt3</tt> as $\sigma_\delta^2$.</figcaption>
+</figure>
+<p>
+The force must be accurate near the lattice. The NUFFT force is the default. Sheet interpolation of the displacement field (<tt>make_force_sheet</tt>) gives the same force to $2\times10^{-6}$ with NUFFT for the density and the interpolation. With PCS and deconvolution it is within $5\times10^{-4}$, and $2\times10^{-4}$ with interlacing (<tt>interlacing_order = 2</tt>). Plain PM with PCS, one cell per particle and both windows deconvolved is as good ($1.3\times10^{-3}$); without deconvolution CIC is off by 5%, about the size of the beyond-Zel'dovich displacement over a step. On a finer grid the deconvolution amplifies the lattice's discreteness at the grid Nyquist frequency (PCS on a 2&times; grid: the force 50% too large), so use the sheet there.
+</p>
+<figure class="science-figure">
+  <img src="images/sfbb_scale_dependence.png" loading="lazy" decoding="async" alt="Six panels: error per k of the methods and of one step with each force; the force transfer error and decorrelation of sheet and particle-mesh forces near the lattice and late, against a 1 percent band and the size of the nonlinear force">
+  <figcaption>Top: error per $k$ for the methods and for one BullFrog step with each force. Middle: $|T(k) - 1|$ of each force against the exact one, near the lattice (Zel'dovich at $D = 1/2$) and late (16 steps to $D = 1$, past shell crossing); grey is 1% of the force, black the nonlinear part of the exact force. Bottom: the decorrelation $1 - r(k)$.</figcaption>
+</figure>
+<div style="text-align: center">
+  <div style="width:600px;display: inline-block;text-align: left">
+    <pre class="prettyprint">
+using namespace FML::STEPFROMBIGBANG;
+GrowthModel growth = growth_from_background(bg, growth_settings);
+auto force = make_force_nufft&lt;3, Particle&gt;(Npart_1D, kappa0_from_background(bg));
+Settings s;
+s.scheme = "lpt3";  s.a_start = 1e-7;  s.a_end = 1.0 / 20.0;  s.nsteps = 2;  s.boxsize = 500.0;
+generate_particles_from_big_bang&lt;3, Particle&gt;(part, Npart_1D, 1.5, delta_fourier, a_ref, growth, force, s);
+</pre>
+</div>
+</div>

@@ -12,6 +12,7 @@ The Einstein--Boltzmann solver accepts:
 | `react` | The ReACT halo-model reaction (computed natively) times HMcode-2020 of the matched GR pseudo cosmology |
 | `ee2` | EuclidEmulator2 boost (flat `lcdm`, `w0wa`, within its parameter ranges) |
 | `jbd_boost` | `model = jbd`: Sletmoen & Winther (2024), the Brans–Dicke boost from the mapped GR universe with `jbd_boost_gr` (`ee2` by default) |
+| `emantis` | `model = fr` (`fR_n = 1`): the e-MANTIS f(R) boost (Sáez-Casares, Rasera & Li 2024, arXiv:2303.08899; GPL-3.0-or-later, see [Emulator/EMantis](../../Emulator/EMantis/README.md#licence)) times the nonlinear P(k) of the GR universe with the same parameters from `emantis_gr` (`ee2` by default) |
 | `axionhmcode` | Mixed cold/ultralight-axion halo model ([AxionHMcode](../../AxionHMcode/README.md), Vogt et al. 2022, Dome et al. 2024) for `model = axion` |
 
 For example, from `FML/Cosmology/EinsteinBoltzmannSolver`:
@@ -26,8 +27,14 @@ The third column remains **linear** CDM+baryon power. With `lensing=true`, the s
 multiplies the Weyl-potential power in the Limber part of the lensing-potential calculation. This is the
 existing matter-to-Weyl prescription; no additional modified-gravity lensing relation is implied.
 
-`react` supports flat `lcdm`, `fr` (n = 1), `w0wa` and normal-branch `dgp` (LCDM background), with massive
-neutrinos. Above `react_z_max` (default z=2.5) the solver uses the matched pseudo baseline with R=1 as an explicit
+`react` supports flat `lcdm`, `fr` (n = 1), `w0wa`, normal-branch `dgp` (LCDM background) and
+`coupled_quintessence` / `fading_dark_sector`, with massive neutrinos. For the coupled models the CDM + baryons are one
+fluid with G_eff/G = 1 + 2 beta^2 f_c^2 and the drag f_c (-beta dphi/dx) (f_c = rho_c/rho_cb), in the target background
+(without radiation) and its Omega_cb(x); the real halos use the target P_cb and its own growth (it matches the
+Boltzmann growth to ~2e-3 for z < 20). At the FDS best fit (c' = 0.053) |R - 1| < 0.5% for k <= 1 h/Mpc: the
+nonlinear spectrum is mostly HMcode-2020 of the matched pseudo cosmology (`tests/test_react_fds`). The fifth force is
+unscreened, so there is one collapse per redshift (not one per mass): the reaction costs ~1.5 s on top of the
+HMcode-2020 pseudo spectrum (~3 s), against a ~32 s Boltzmann solve (`precision = fast`, `pert_k_max = 1`, 2 threads). Above `react_z_max` (default z=2.5) the solver uses the matched pseudo baseline with R=1 as an explicit
 approximation. For f(R) the third-order screening term is the correct one, 3 times ReACT's (`react_compat_gamma3 =
 true` reproduces ACTio-ReACTio). See [OPTIONS.md](../EinsteinBoltzmannSolver/OPTIONS.md) and the
 [HaloModel README](../../HaloModel/README.md).

@@ -64,7 +64,10 @@ std::vector<T> make_particles(size_t npart_total, uint64_t seed, F weight) {
     const size_t n = npart_total / FML::NTasks;
     std::vector<T> part(n);
     for (auto & p : part) {
-        p.pos[0] = FML::xmin_domain + (FML::xmax_domain - FML::xmin_domain) * uniform(rng);
+        p.pos[0] =
+            FML::default_particle_domain.x_min(FML::ThisTask) +
+            (FML::default_particle_domain.x_max(FML::ThisTask) - FML::default_particle_domain.x_min(FML::ThisTask)) *
+                uniform(rng);
         p.pos[1] = uniform(rng);
         p.pos[2] = uniform(rng);
         weight(p, uniform(rng));
@@ -131,13 +134,15 @@ void test_high_frequency_triangle_closure() {
                 "high-frequency fixture distinguishes true from wrapped triangle closure");
     compute_polyspectrum_bincount<3, 3>(Nmesh, b);
     const double measured = b.get_bincount(shell, shell, shell) * std::pow(2.0 * M_PI, 3);
-    check_local(std::abs(measured - double(closed)) < 1e-6,
+    // (integer counts: with float grids they are only within round-off of the integer)
+    const double count_tol = FML::TESTS::grid_tol(1e-6, 0.1);
+    check_local(std::abs(measured - double(closed)) < count_tol,
                 "high-frequency N123 counts exactly closed triangles: measured " + num(measured) + ", expected " +
                     std::to_string(closed) + ", modulo-grid count " + std::to_string(wrapped));
 
     b.dealias = false;
     compute_polyspectrum_bincount<3, 3>(Nmesh, b);
-    check_local(std::abs(b.get_bincount(shell, shell, shell) * std::pow(2 * M_PI, 3) - double(wrapped)) < 1e-6,
+    check_local(std::abs(b.get_bincount(shell, shell, shell) * std::pow(2 * M_PI, 3) - double(wrapped)) < count_tol,
                 "explicit legacy closure reproduces the modulo-grid count");
     b.dealias = true;
 
@@ -185,9 +190,12 @@ void test_four_point_closure() {
     compute_trispectrum(field, bins);
     const double measure = std::pow(2 * M_PI, 3);
     const double count = bins.get_bincount(shell, shell, shell, shell) * measure;
-    check_local(std::abs(count - double(exact)) < 1e-5, "four-point geometry matches unwrapped integer pair sums");
+    check_local(std::abs(count - double(exact)) < FML::TESTS::grid_tol(1e-5, 1e-6 * double(exact)),
+                "four-point geometry matches unwrapped integer pair sums (" + num(count, 10) + " vs " +
+                    std::to_string(exact) + ")");
     const double moment = bins.get_spectrum(shell, shell, shell, shell) * count;
-    check_local(std::abs(moment - 3.0 / 8) < 1e-12, "de-aliased fourth moment of cos(4x) is 3/8, not the wrapped 1/2");
+    check_local(std::abs(moment - 3.0 / 8) < FML::TESTS::grid_tol(1e-12, 1e-5),
+                "de-aliased fourth moment of cos(4x) is 3/8, not the wrapped 1/2");
 }
 
 void test_automatic_geometry_cache() {
@@ -256,14 +264,19 @@ void test_shell_workspace() {
     compare(limited.pofk, full.pofk, "one-pass shell powers agree");
     compare(limited.kmean, full.kmean, "one-pass mean wavenumbers agree");
     check_local(limited.statistics.peak_cached_shells <= ORDER, "resident shell count respects both budgets");
-    check_local(limited.statistics.geometry_reduction_batches == (configs + 6) / 7 &&
-                    limited.statistics.field_reduction_batches == (configs + 6) / 7 &&
+    // (the configurations that cannot alias are summed on the source mesh, the others on the padded one: at most one
+    // batch more than for one group)
+    auto bounded = [&](size_t batches) { return batches >= (configs + 6) / 7 && batches <= (configs + 6) / 7 + 1; };
+    check_local(bounded(limited.statistics.geometry_reduction_batches) &&
+                    bounded(limited.statistics.field_reduction_batches) &&
                     limited.statistics.metadata_reduction_batches == 1,
                 "canonical configuration sums use bounded collective batches");
     limited.options.max_cached_shells = 0;
     limited.options.shell_memory_budget_bytes = ORDER * full.statistics.shell_grid_bytes;
     compute_polyspectrum<N, ORDER>(input, limited);
-    check_local(limited.statistics.peak_cached_shells <= ORDER, "byte-only shell budget limits resident grids");
+    // (the budget is in bytes: more of the smaller source-mesh shells fit in it than padded ones)
+    check_local(limited.statistics.memory.shell_bytes <= limited.options.shell_memory_budget_bytes,
+                "byte-only shell budget limits resident grids");
     check_local(limited.statistics.geometry_shell_builds == 0,
                 "changing the workspace does not discard reusable geometry");
     compare(limited.P123, full.P123, "cached geometry and bounded workspace preserve repeated spectra");
@@ -311,7 +324,7 @@ void test_shell_workspace() {
                 "diagonal selection needs one shell even at higher order");
     const auto diagonal_index = selected.get_index_from_coord(diagonal);
     check_local(std::abs(selected.P123[diagonal_index] - full.P123[diagonal_index]) <
-                    2e-11 * std::max(1e-15, std::abs(full.P123[diagonal_index])),
+                    FML::TESTS::grid_tol(2e-11, 1e-5) * std::max(1e-15, std::abs(full.P123[diagonal_index])),
                 "a low-frequency selection agrees without padding the unrequested upper shells");
     bool rejected = false;
     try {
@@ -322,7 +335,8 @@ void test_shell_workspace() {
     }
     check_local(rejected, "a budget smaller than one configuration is rejected before FFTs");
     selected.options.max_cached_shells = 0;
-    selected.options.shell_memory_budget_bytes = ORDER * full.statistics.shell_grid_bytes - 1;
+    // (just below ORDER shells on the source mesh: the smallest a configuration can need)
+    selected.options.shell_memory_budget_bytes = ORDER * Grid<N>::storage_bytes(mesh) - 1;
     rejected = false;
     try {
         compute_polyspectrum<N, ORDER>(input, selected);
@@ -759,8 +773,10 @@ void test_shell_overlap_weights() {
                     maxerr = std::max(maxerr, std::fabs(b.N123[i] * std::pow(2.0 * M_PI, 3) - count[i]) /
                                                   std::max(1.0, count[i]));
                 }
-        check_local(maxerr < 1e-9, "shell overlap N123 x (2pi)^3 = brute-force weighted triangle count (max rel. "
-                                   "error " + num(maxerr) + ")");
+        check_local(maxerr < FML::TESTS::grid_tol(1e-9, 1e-4),
+                    "shell overlap N123 x (2pi)^3 = brute-force weighted triangle count (max rel. "
+                    "error " +
+                        num(maxerr) + ")");
     }
     {
         // Equilateral bins of width ~1 cell: the continuum count 8 pi^2 k^3 dk^3. The 0/1 shells scatter by tens of
@@ -888,8 +904,10 @@ void test_shell_overlap_weights() {
                 // The estimator: (2pi)^3 B = <d1 d2 d3> / Nmesh^9 relative to the FFT normalization of FFTWGrid
                 maxerr = std::max(maxerr, std::fabs(b.P123[i] - sum[i] / count[i]) / scale);
             }
-        check_local(maxerr < 1e-9, "shell overlap weights: B of a random field = brute-force weighted triangle sum "
-                                   "(max error " + num(maxerr) + " of the largest |B|)");
+        check_local(maxerr < FML::TESTS::grid_tol(1e-9, 1e-5),
+                    "shell overlap weights: B of a random field = brute-force weighted triangle sum "
+                    "(max error " +
+                        num(maxerr) + " of the largest |B|)");
     }
 }
 
@@ -913,7 +931,7 @@ int main(int argc, char ** argv) {
         const size_t Np = 400000 / FML::NTasks * FML::NTasks;
         auto part = make_particles<Particle>(Np, 1, [](Particle &, double) {});
         auto [d0, m0] = shotnoise_test(part, Np, 1.0 / double(Np));
-        check_local(d0 < 1e-12 and std::fabs(m0) < 0.08,
+        check_local(d0 < FML::TESTS::grid_tol(1e-12, 1e-5) and std::fabs(m0) < 0.08,
                     "equal masses: shot noise 1/N subtracted, mean P(k) - 1/N = " + num(m0) + " x 1/N");
 
         auto pm = make_particles<ParticleMass>(Np, 2, [](ParticleMass & p, double u) { p.mass = 0.2 + 2.8 * u; });
@@ -928,7 +946,7 @@ int main(int argc, char ** argv) {
         FML::SumOverTasks(&s3);
         const double S2 = s2 / (s1 * s1), S3 = s3 / (s1 * s1 * s1);
         auto [d1, m1] = shotnoise_test(pm, Np, S2);
-        check_local(d1 < 1e-10 and std::fabs(m1) < 0.08,
+        check_local(d1 < FML::TESTS::grid_tol(1e-10, 1e-5) and std::fabs(m1) < 0.08,
                     "masses: shot noise sum m^2/(sum m)^2 subtracted (" + num(d1) + "), mean P(k) - shot noise = " +
                         num(m1) + " x shot noise (" + num(1.0 - 1.0 / (Np * S2)) + " with 1/N)");
 
@@ -938,7 +956,7 @@ int main(int argc, char ** argv) {
             w2 += p.w * p.w;
         FML::SumOverTasks(&w2);
         auto [d2, m2] = shotnoise_test(pw, Np, w2 / double(Np) / double(Np));
-        check_local(d2 < 1e-10 and std::fabs(m2) < 0.08,
+        check_local(d2 < FML::TESTS::grid_tol(1e-10, 1e-5) and std::fabs(m2) < 0.08,
                     "delta-f weights: shot noise sum w^2/N^2 subtracted, mean P(k) - shot noise = " + num(m2) +
                         " x shot noise");
 
@@ -959,9 +977,9 @@ int main(int argc, char ** argv) {
             maxerr = std::max(maxerr, std::fabs((bnosub.P123[i] - bsub.P123[i]) / expected - 1.0));
             nconf++;
         }
-        check_local(nconf > 0 and maxerr < 1e-8,
+        check_local(nconf > 0 and maxerr < FML::TESTS::grid_tol(1e-8, 1e-2),
                     "bispectrum with masses: S2 (P1 + P2 + P3) + S3 subtracted (" + std::to_string(nconf) +
-                        " configurations)");
+                        " configurations, max rel. error " + num(maxerr, 3) + ")");
     }
 
     // NGP (and CIC) with interlacing conserves the mass: the k = 0 mode (mean delta) is 0
@@ -970,13 +988,14 @@ int main(int argc, char ** argv) {
         auto part = make_particles<Particle>(Np, 4, [](Particle &, double) {});
         // Some particles in the last half cell (these are shifted outside the box for the interlaced grid)
         for (size_t i = 0; i < part.size(); i += 10)
-            part[i].pos[0] = std::min(FML::xmax_domain, 1.0) - 0.25 / 24.0;
+            part[i].pos[0] = std::min(FML::default_particle_domain.x_max(FML::ThisTask), 1.0) - 0.25 / 24.0;
         auto lr = FML::INTERPOLATION::get_extra_slices(method);
         Grid<3> grid(24, lr.first, lr.second + 1);
         FML::INTERPOLATION::particles_to_fourier_grid_interlacing(part.data(), part.size(), Np, grid, method);
         double dc = FML::ThisTask == 0 ? std::abs(grid.get_fourier_from_index(0)) : 0.0;
         FML::SumOverTasks(&dc);
-        check_local(dc < 1e-12, method + " with interlacing: mean density contrast " + num(dc) + " (should be 0)");
+        check_local(dc < FML::TESTS::grid_tol(1e-12, 1e-6),
+                    method + " with interlacing: mean density contrast " + num(dc) + " (should be 0)");
     }
 
     // The number of triangles in the bispectrum bins against a brute-force count (small bins included)
@@ -1025,7 +1044,7 @@ int main(int argc, char ** argv) {
             nchecked++;
             nsmall += count[i] > 0 and count[i] < 248;
         }
-        check_local(maxerr < 1e-6,
+        check_local(maxerr < FML::TESTS::grid_tol(1e-6, 0.1),
                     "N123 x (2pi)^3 = brute-force number of triangles (" + std::to_string(nchecked) + " bins, " +
                         std::to_string(nsmall) + " with < (2pi)^3 triangles), max error " + num(maxerr));
     }

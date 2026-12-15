@@ -9,10 +9,10 @@
 <a href="documentation.php">Back to the documentation</a><br>
 <a href="#Overview">1. Overview: Friends of Friends</a><br>
 <a href="#Methods">2. Available methods</a><br>
-<a href="#SO">3. Spherical-overdensity masses</a><br>
-<a href="#Subhalos">4. Subhaloes and merger trees</a><br>
-<a href="#References">Method references and scope</a><br>
-<a href="#Relaxed">Relaxed FoF for low-resolution simulations</a><br>
+<a href="#Relaxed">3. Relaxed FoF for low-resolution simulations</a><br>
+<a href="#SO">4. Spherical-overdensity masses</a><br>
+<a href="#Subhalos">5. Subhaloes and merger trees</a><br>
+<a href="#References">6. Method references and scope</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -25,7 +25,7 @@ The Friends-of-Friends (FoF) linking definition is the standard cosmological met
 </p>
 
 <p>
-<b>Any box domain.</b> <tt>FoFDomain.h</tt> has <tt>FriendsOfFriends(domain, part, NumPart, ...)</tt>: the same arguments and results with the particles on a Slab or Pencil domain (e.g. <tt>MPIParticles::get_domain()</tt>), so halos can be found in a run on <a href="pencilgrid.php" style="display: inline">pencils</a>. Spherical-overdensity masses also work on pencils.
+<b>Any box domain.</b> <tt>FoFDomain.h</tt> has <tt>FriendsOfFriends(domain, part, NumPart, ...)</tt>: the same arguments and results with the particles on a Slab or Pencil domain (e.g. <tt>MPIParticles::get_domain()</tt>), so halos can be found in a run on <a href="pencilgrid.php" style="display: inline">pencils</a>. It is the one implementation: <tt>FriendsOfFriends(part, NumPart, ...)</tt> calls it with the default particle domain. Spherical-overdensity masses also work on pencils.
 </p>
 
 <header class="entry-header text-center">

@@ -1,22 +1,23 @@
 \chapter{Short-range forces: P$^3$M, TreePM and AMR}\label{ch:short-range}
-\chapterstatus{written}{2026-11-17}
+\chapterstatus{written}{2026-12-02}
 
 A PM force is accurate only on scales several cells above the mesh spacing. To resolve gravity below the mesh scale,
 \fml{} splits the force into a long-range part, computed on the mesh, and a short-range part, summed over particle
-pairs within a cutoff: the P$^3$M method with cell lists, or a TreePM method with a monopole octree. The same split
+pairs within a cutoff: the P$^3$M method \cite{HockneyEastwood1988} with cell lists, or a TreePM method \cite{Bagla2002,Bode2000} with a monopole
+octree \cite{BarnesHut1986}. The same split
 supports Newtonian gravity plus a Yukawa fifth force, the linear force of chameleon-like theories. This chapter
-describes the kernels, the search structures, the MPI ghost exchange and the integration into SimulationCode. The
-other route to small scales, refining the mesh where the particles are, is the adaptive $N$-body code \file{AMRCode}
-(\cref{sec:sr-amr}), which also solves the nonlinear symmetron and dilaton fifth forces with screening.
+describes the kernels, the search structures, the MPI ghost exchange, the short-range force SimulationCode had until
+November 2026, and the GADGET-like TreePM code \file{TreePMCode} (\cref{sec:sr-treepm}). The other route to small scales, refining the mesh
+where the particles are, is the adaptive $N$-body code \file{AMRCode} (\cref{sec:sr-amr}), which also solves the
+nonlinear symmetron and dilaton fifth forces with screening.
 
 \begin{modulebox}{ShortRangeGravity}
 Namespace \nsp{FML::SHORT_RANGE_GRAVITY}, header-only: \file{ShortRangeGravity.h} (\cls{Options}, \cls{Kernel},
 \code{direct_sum}, \cls{CellList}), \file{Softening.h}, \file{Yukawa.h}, \file{Octree.h} (\cls{Octree}),
-\file{LongRangePM.h} (\code{apply_long_range_filter}), \file{SlabGhosts.h} (\code{exchange_slab_ghosts}).\par
-SimulationCode: \file{src/ShortRangeForce.h}, \file{src/ShortRangeInteraction.h}, \file{src/ShortRangeSettings.h}.\par
+\file{LongRangePM.h} (\code{apply_long_range_filter}), \file{SlabGhosts.h} (\code{exchange_slab_ghosts},
+\code{exchange_peano_hilbert_ghosts}, \code{exchange_domain_ghosts}).\par
 Documentation: \file{ShortRangeGravity/README.md}, \file{ShortRangeGravity/tests/RESULTS.md},
-\file{SimulationCode/SHORT_RANGE.md}, \file{COLA_SHORT_RANGE.md}, \file{SHORT_RANGE_RESULTS.md},
-\file{CLUSTERED_FORCE.md}, \file{DYNAMICS.md}.
+\file{ShortRangeGravity/tests/CLUSTERED_FORCE.md}, \file{ShortRangeGravity/tests/simcode_reference/README.md}.
 \end{modulebox}
 
 \section{The force split}\label{sec:sr-split}
@@ -34,7 +35,7 @@ the density by the filter (in box units, $r_s/B$) before the ordinary PM solve. 
 mesh's anisotropy and aliasing: the long force must be resolved, i.e.\ $r_s$ of order one to two mesh cells or more.
 
 \paragraph*{Softening.} Particles have the compact cubic-spline density of support $h$
-(\param{force_short_range_softening_support}),
+(\code{Options::softening_support}),
 \begin{equation}
 W(r)=\frac{8}{\pi h^3}\begin{cases}1-6u^2+6u^3, & u<\frac12,\\ 2(1-u)^3, & \frac12\le u<1,\end{cases}\qquad u=r/h,
 \end{equation}
@@ -43,11 +44,11 @@ $h=2.8\,\epsilon$. Inside $h$ the Gaussian long-range force is subtracted from t
 (multiplying the softened force by the unsoftened short window would give a different total force); a small-$r$
 series avoids cancellation, and coincident particles give zero force.
 
-\paragraph*{Cutoff.} \param{force_short_range_cutoff_tolerance} sets the radius where the short-range pair force,
+\paragraph*{Cutoff.} \code{Options::cutoff_tolerance} sets the radius where the short-range pair force,
 relative to unsoftened Newtonian gravity, falls below the tolerance; the force is truncated there without tapering.
 This bounds a single pair's window, not the relative error of a net force near a cancellation. One requires
 $h\le r_{\rm cut}<B/2$. The pair coefficient is tabulated on $[h,r_{\rm cut}]$ with linear interpolation
-(\param{force_short_range_table_points} $=16384$; error $<10^{-8}$ of $G/r^3$, $3\times$ faster on clustered
+(\code{Options::table_points} $=16384$; error $<10^{-8}$ of $G/r^3$, $3\times$ faster on clustered
 catalogues; 0 evaluates it exactly).
 
 \section{Newtonian plus Yukawa gravity}\label{sec:sr-yukawa}
@@ -80,9 +81,18 @@ are in the coordinate unit: for a fixed physical range in comoving coordinates p
       (coarser cells, more pair work, never missed neighbours). Pairwise momentum is conserved to summation precision.
 \item \cls{Octree} (TreePM): flat nodes with mass, centre of mass and bounds, monopole acceptance. A node is accepted if
       it is entirely inside the cutoff, outside the softening, within one periodic image, does not contain the target,
-      and is small relative to both the distance and the split scale (\param{force_short_range_opening_angle}, $0.3$ a
+      and is small relative to both the distance and the split scale (\code{TreeOptions::opening_angle}, $0.3$ a
       starting value; $0$ gives exact leaf sums). With Yukawa forces the opening also resolves $\lambda$. One-sided
       tree approximations need not conserve momentum exactly.
+      With \code{TreeOptions::criterion = Opening::relative} the node is instead accepted as in GADGET-2
+      \cite{Springel2005}: if its force times $(l/r)^2$ is at most \code{relative_tolerance} (GADGET's ErrTolForceAcc,
+      0.005) times the target's acceleration from the previous step, passed to \code{compute(targets, &reference)}
+      ($l$ the node's side, $r$ the distance to its centre of mass, the force estimated at the node's nearest point; a
+      node crossing the cutoff needs its whole force below the tolerance). Accepted nodes add the trace of their
+      quadrupole: the short-range potential is not harmonic outside its source, $\nabla^2\phi_s=-4\pi GW(r)$ with $W$
+      the Gaussian of the split, so a node with $S=\sum m|\vec x-\vec x_{\rm cm}|^2$ adds
+      $(S/6)\,4\pi G\,W(r)/(2r_s^2)$ per unit displacement towards it; without this term the monopole is biased low
+      by $\order{(l/r_s)^2}$.
 \item OpenMP over targets with no shared writes; results are attractive accelerations with source mass and coupling
       included; targets can be a subset of the sources; self-interactions are excluded by ID.
 \item \code{exchange_slab_ghosts}: each source is sent once to every remote slab within the cutoff (including periodic
@@ -92,7 +102,7 @@ are in the coordinate unit: for a fixed physical range in comoving coordinates p
 
 \paragraph*{Units in \fml{}.} With box coordinates $x=r/L$, $\nabla_x^2\Phi=C\delta$ and total source mass $M$, the pair
 potential is $\Phi_{\rm pair}=-\frac{C}{4\pi}\frac mM\frac{L}{|r-r_j|}$, so the coupling of the short force is
-\code{fml_acceleration_coupling(C, M, L)} $=CL^2/(4\pi M)$, with $C=\frac32\Om_ma$ in SimulationCode's GR and $M$ the
+\code{fml_acceleration_coupling(C, M, L)} $=CL^2/(4\pi M)$, with $C=\frac32\Om_ma$ for GR and $M$ the
 global source mass.
 
 \begin{cppcode}[P$^3$M and TreePM short-range forces]
@@ -109,64 +119,30 @@ auto p3m     = CellList(sources.particles, kernel).compute(owned);
 auto treepm  = Octree(sources.particles, kernel, TreeOptions{0.3, 16, 40}).compute(owned);
 \end{cppcode}
 
-\section{Short-range forces in SimulationCode}\label{sec:sr-simcode}
+\section{The short-range force formerly in SimulationCode}\label{sec:sr-simcode}
 
-With \param{force_short_range} \code{= true} the force of a step is the filtered PM force plus the short-range kick,
-at a common time step:
+Until November 2026 SimulationCode had an opt-in short-range force (\code{force_short_range}): the filtered PM force
+plus the short-range kick at a common time step,
 \begin{equation}
 \bm v_{\rm new}=s\,\bm v_{\rm old}-\Delta_K\,\bm F_{\rm long}+\Delta_K\,\bm A_{\rm short},
 \end{equation}
-(the mesh returns $+\nabla\phi$, the pair code an acceleration), with the short kernel normalised by $C(a)/(4\pi M)$ times
-the model coupling. With force interlacing only the long force is averaged over the shifted copies; one unshifted
-short kick follows. The lightcone potential is computed from the unfiltered density. In COLA the residual velocity is
-updated as $\bm u'=s\bm u+\Delta_K(\bm A_{\rm long}+\bm A_{\rm short}-\bm A_{\rm LPT})$, with the frame potentials
-unfiltered.
+in ordinary $N$-body (Quinn) or 1LPT/2LPT COLA (Quinn or Tassev), for 3D unscreened gravity with one cold species.
+Unscreened modified-gravity models gave their pair potential outside the softening as
+$\Phi_{\rm pair}=-(GM/r)[\mu_0+(\mu_\infty-\mu_0)e^{-r/\lambda}]$, with $\mu_0=G_{\rm eff}(a,0)/G$,
+$\mu_\infty=G_{\rm eff}(a,k\to\infty)/G$ and the comoving range $\lambda$ of the model ($f(R)$, the symmetron,
+the dilaton and $(m,\beta)$: their inverse mass divided by $a$), and the mesh kept the remainder
+$G_{\rm eff}(a,k)/G-\mu_{\rm pair}(k)+\mu_{\rm pair,long}(k)$. It was validated against Ewald sums (static clustered
+forces, \file{ShortRangeGravity/tests/CLUSTERED_FORCE.md}) and against adaptive direct integration of small-$N$ orbits
+(second-order convergence). It was removed because it had no subcycling and many restrictions, and TreePM simulations
+are now \file{TreePMCode} (\cref{sec:sr-treepm}), with individual time steps. The implementation, its documentation
+(\file{SHORT_RANGE.md}, \file{COLA_SHORT_RANGE.md}, \file{DYNAMICS.md}) and the model ranges are in the git history
+before the removal.
 
-\paragraph*{Modified gravity.} A gravity model describes its pair potential outside the softening as
-\begin{equation}
-\Phi_{\rm pair}=-\frac{GM}{r}\left[\mu_0+(\mu_\infty-\mu_0)e^{-r/\lambda}\right],\qquad
-\mu_0=G_{\rm eff}(a,0)/G,\quad \mu_\infty=G_{\rm eff}(a,k\to\infty)/G,
-\end{equation}
-with the comoving range \code{short_range_comoving_range(a)} ($0$: infinite; $f(R)$, the symmetron and $(m,\beta)$ give
-their inverse mass divided by $a$). The mesh keeps the remainder
-$\mu_{\rm mesh}(k)=G_{\rm eff}(a,k)/G-\mu_{\rm pair}(k)+\mu_{\rm pair,long}(k)$, which vanishes for the analytic Yukawa
-models. Nonlinear screening has no density-independent pair kernel, so screened and exact solvers are rejected with
-short-range forces.
-
-\paragraph*{Scope.} Short-range forces support 3D unscreened gravity with one cold species, ordinary $N$-body with Quinn
-steps or 1LPT/2LPT COLA with Quinn or Tassev steps, the continuous Green's function and gradient, and assignment-based
-densities. Not yet: subcycling, massive neutrinos or separate species, the $N$-body gauge, FastPM/BullFrog, NUFFT/sheet
-or early-time forces, and an acceleration-based time-step controller (short-range forces can need many more steps).
-
-\begin{paramfile}[SimulationCode: PM + short-range forces]
-force_short_range                   = true
-force_short_range_backend           = "cell"   -- or "tree"
-force_short_range_split_scale       = 3.125    -- comoving Mpc/h: two cells of a 64^3 mesh in 100 Mpc/h
-force_short_range_softening_support = 0.2      -- spline support h = 2.8 epsilon, comoving Mpc/h
-force_short_range_cutoff_tolerance  = 1e-6
-force_greens_function_kernel        = "continuous"
-force_gradient_kernel               = "continuous"
-timestep_method                     = "Quinn"
-\end{paramfile}
-
-\begin{validation}
-\begin{itemize}
-\item Kernels: independent spline enclosed-mass quadrature; split and zero-separation limits; filtered PM plus short
-      force against independent periodic Ewald sums (worst relative error $\sim3\times10^{-6}$); Yukawa kernels against
-      100-digit Ewald references and image sums ($1.7\times10^{-13}$); unit invariance.
-\item Search: cell lists and exact octrees equal direct sums to summation precision (uniform, clustered, periodic,
-      coincident, zero-mass); ghost completeness for wide cutoffs, empty and non-adjacent slabs.
-\item SimulationCode: the actual PCS deposition, force and short correction against Ewald sums for an off-grid
-      clustered fixture: relative RMS force error 0.59 for unsplit PM on $16^3$, and $1.4\times10^{-3}$,
-      $6\times10^{-5}$, $2\times10^{-6}$ for the combined force on $16^3$, $32^3$, $64^3$ meshes; second-order time-step
-      convergence of a 512-particle run; tree and cell trajectories identical; identical states on 1, 2 and 4 ranks.
-\item Dynamics: two-body orbits and 16-particle clusters through the real simulation step against adaptive direct
-      Ewald evolution: errors $\sim10^{-3}$ of the initial radius and velocity dispersion with 256--1024 steps,
-      converging at second order (\file{DYNAMICS.md}); clustered static-force error distributions
-      (\file{CLUSTERED_FORCE.md}).
-\end{itemize}
-These are controlled verification cases, not a calibration of nonlinear cosmological statistics.
-\end{validation}
+\paragraph*{The frozen reference runs.} \file{ShortRangeGravity/tests/simcode_reference} keeps SimulationCode's TreePM
+runs ($32^3$ particles in $64\Mpch$ from $z=19$, 256--1024 steps) for codes that replace it. They use SimulationCode's
+default \param{force_deconvolve_window} \code{= false}: the CIC window of the 64$^3$ force grid is not divided out,
+which suppresses the long-range force near $r_s=1.25$ cells, so the result depends on the split. A code that
+deconvolves (\file{TreePMCode}, GADGET-2) is about 7\% above them at $k=1\hMpc$; see \cref{sec:sr-treepm}.
 
 \section{Adaptive mesh refinement: AMRCode}\label{sec:sr-amr}
 
@@ -178,7 +154,7 @@ Documentation: \file{AMRCode/README.md}. Tests: \file{AMRCode/tests} (\file{Test
 \file{TestPartialSolve.cpp}).
 \end{modulebox}
 
-\file{AMRCode} is a simple adaptive mesh refinement $N$-body code for $\Lambda$CDM, the symmetron and the dilaton, in the spirit of
+\file{AMRCode} is a simple adaptive mesh refinement $N$-body code for $\Lambda$CDM, the symmetron, the dilaton and $f(R)$, in the spirit of
 RAMSES \cite{Teyssier2002}. Positions are in box units, $\tau=\ln a$ is the time variable and the velocities are
 \fml{}'s $v=a^2\dot x/(H_0B)$:
 \begin{equation}
@@ -213,6 +189,26 @@ RAMSES \cite{Teyssier2002}. Positions are in box units, $\tau=\ln a$ is the time
       \param{dilaton_start_redshift} (default 4) the run is $\Lambda$CDM: there $\beta(a)$ is small and the field contrasts on the
       particle lattice are too large. The field is first solved at a full solve, and a non-finite solve is reported and retried
       before the run aborts.
+\item \emph{$f(R)$} (\param{gravity_model} \code{= "f(R)"}; \param{fofr_fR0}, \param{fofr_n}, \param{fofr_epsilon},
+      \param{fofr_start_redshift}, \param{fofr_screened_cutoff}): Hu--Sawicki $f(R)$ with \cls{AMRFofrSolverCosmology}
+      (\cref{sec:mg-amr}), $w=|f_R|/|\bar f_R|$ solved on the leaves as the dilaton, with the cell solve of Bose et al.\ \cite{Bose2017}
+      and the V-cycles stopped at cells of $\sim2$ Compton wavelengths. The fifth force is $-\nabla\Phi_F/(a^2E)$,
+      $\Phi_F=\bar\Phi_F(a)w$. For F5 ($64^3$ in $128\Mpch$) $P_{f(R)}/P_{\Lambda\rm CDM}$ at $z=0$ agrees with SimulationCode's exact
+      PM solver from the same initial amplitude to 0.3--0.8\% up to $k\sim2\hMpc$ (1.214 against 1.206 at $k=0.79$), and is lower
+      at $z=1$ above $k\sim1$, where the refinement resolves the screened halos; it costs 70\% more time than $\Lambda$CDM. The
+      screened cutoff leaves out of the sub-step solves the refined leaves with $|f_R|/|\bar f_R|$ below it (the full solve of
+      each coarse step updates them all: held for the whole run they moved $P(k)$ by up to 2\%).
+\item \emph{Level truncation} (\param{scalar_truncation_level}, any of the scalar fields): the field is solved only up to a
+      refinement level and interpolated to the finer leaves \cite{BarreiraBoseLi2015} (\cref{sec:mg-amr}); the sub-step solves
+      of the finer leaves are then skipped.
+\item \emph{Coupled dark sectors and two species}: coupled quintessence and the Fading Dark Sector
+      (\param{gravity_model} \code{= "CoupledQuintessence"} or \code{"FadingDarkSector"}), covariantised dark scattering
+      (\code{"CovariantDarkScattering"}), and CDM and baryons as two sets of particles from transfer functions
+      (\param{particle_baryons}); the same models as \file{TreePMCode} (see \file{AMRCode/README.md}).
+\item \emph{RAMSES time steps} (\param{timestep_method} \code{= ramses}): the coarse step as RAMSES chooses it, the
+      Courant condition (\param{courant_factor}) and the free-fall time of the densest leaf on every level, with
+      $2^{l-l_{\rm min}}$ steps per level, and at most \param{max_da_over_a} in $\Delta a/a$; the default
+      \code{fixed} is uniform in $\ln a$.
 \end{itemize}
 
 \begin{implementation}
@@ -220,8 +216,9 @@ The Newton--Gauss--Seidel update of $\chi$ uses the derivative of the source onl
 below the minimum of the potential (just after symmetry breaking) the full derivative can vanish on the coarse levels,
 whose cells are larger than the range, and the update diverged; the solution is the same. The field is started from its
 background value just after $a_{\rm ssb}$ ($\chi=0$ also solves the equation, and an output at exactly $a_{\rm ssb}$ left it
-there). Memory is about $2.7\,$kB per particle for $\Lambda$CDM and $4.8\,$kB with the symmetron (a second solver), most of
-it the multigrid levels; the old solver is freed before the new one is built at a regrid.
+there). Memory is about $1.0\,$kB per particle for $\Lambda$CDM and $1.15\,$kB with the symmetron (a second solver, which shares
+the multigrid hierarchy with the Poisson solver and only adds its fields); the multigrid levels above the base level store only
+the cells near the refined regions, and the old solvers are freed before the new ones are built at a regrid.
 \end{implementation}
 
 \begin{paramfile}[AMRCode: symmetron (the parameter file is \code{key = value})]
@@ -255,3 +252,110 @@ exact dilaton solver (PM, $128^3$): $P/P_{\Lambda\rm CDM}$ at $z=0$ agrees to 0.
 1.042 at $k=0.3$, 1.078 against 1.079 at $k=1\hMpc$) and is lower above, where the AMR resolves the screened haloes (1.037 against
 1.083 at $k=3\hMpc$); the dilaton costs about 70\% more time than $\Lambda$CDM.
 \end{validation}
+
+\section{A TreePM code: TreePMCode}\label{sec:sr-treepm}
+
+\begin{modulebox}{TreePMCode}
+Program \code{treepm} (\file{TreePMCode/Main.cpp}); the code \file{TreePMCode/TreePM.h} (\cls{TreePMSimulation},
+\cls{TreePMParameters}, \cls{TreePMParticle}), \file{Setup.h} (initial conditions, steps, outputs),
+\file{Cosmology.h} (background and models). Built on \file{ShortRangeGravity}, \code{particles_to_grid_any_domain}
+and \code{interpolate_grids_to_particles_any_domain} (\file{Interpolation/DistributedDeposit.h}) and the
+Peano--Hilbert domain of \file{Global/Domain.h}.\par
+Documentation: \file{TreePMCode/README.md}. Tests: \file{TreePMCode/tests} (\file{TestTreePM.cpp}).
+\end{modulebox}
+
+\file{TreePMCode} is a simple TreePM $N$-body code for collisionless particles in the spirit of GADGET-2
+\cite{Springel2005,Springel2021}: CDM (or CDM and baryons as one set of particles), or CDM and baryons as two sets; no
+hydrodynamics. It is separate from \file{AMRCode} and \file{SimulationCode}, with the same equations and units as
+\file{AMRCode}, $\tau=\ln a$ and
+\begin{equation}
+\frac{dx}{d\tau}=\frac{v}{a^2E},\qquad\frac{dv}{d\tau}=-\Gamma v-\frac{3\Om_mP(a)}{2aE}\nabla\phi,\qquad\nabla^2\phi=\delta,
+\end{equation}
+with $P(a)$ the Poisson factor and $\Gamma$ the friction of the model.
+\begin{itemize}
+\item \emph{Initial conditions}: 1LPT/2LPT from a linear $P(k)$ at $z=0$ or from transfer functions (\param{transfer_file},
+      \param{transfer_source} \code{= tables | camb | class}); CDM and baryons from their own transfer functions
+      (\param{particle_baryons}, \param{baryon_lattice} \code{= same | offset}); or the particles of a GADGET file
+      (\param{ic_gadget_file}).
+\item \emph{Domain}: the particles are on a Peano--Hilbert domain rebuilt with equal particles per task every (PM)
+      step.
+\item \emph{Gravity}, split with a Gaussian of scale $r_s=$\,\param{asmth} PM cells: the long range on the
+      \param{Nmesh}$^3$ slab grid (the density deposited from the Hilbert domain, the filtered Poisson equation with the
+      window deconvolved, \param{deconvolve}, and the force interpolated back by gathering the part of the grid each task
+      needs); the short range over the ghosts within the cutoff (\code{exchange_domain_ghosts}) with the octree
+      (\param{backend} \code{= tree}; \param{opening_criterion} \code{= geometric} with \param{opening_angle}, or
+      \code{relative} with \param{relative_tolerance}) or the cell list (\code{cell}). \param{softening} is
+      Plummer-equivalent in units of the mean particle spacing (the spline support is 2.8 times it). With CDM and
+      baryons a particle and its \emph{partner}, the particle of the other species from the same lattice point, interact
+      with the softening \param{softening_bc} (default 0.5 spacing; below).
+\item \emph{Time stepping} (\param{timestep_method}): \code{fixed}, kick--drift--kick with a common step uniform in
+      $\ln a$ (\param{nsteps}, or \param{nsteps_between_outputs}); or \code{gadget}, as GADGET-2: the PM step limited by
+      the rms displacement (\param{max_rms_displacement} of $\min(\text{spacing},r_s)$) and \param{max_dlna}, and
+      individual short-range steps $\Delta t_i=\sqrt{2\eta\epsilon/|a_i|}$ (\param{eta}) in power-of-two bins of the PM
+      step (at most \param{max_bins}), the long-range kicks at the ends of the PM step.
+\item \emph{Models} (as \file{AMRCode}): $\Lambda$CDM, coupled quintessence and the Fading Dark Sector, covariantised
+      dark scattering. With two species the source is weighted by $f_c(a)$, $f_b(a)$, and with coupled quintessence the
+      CDM also feels $2\beta^2f_c$ times the force of the CDM alone.
+\item \emph{Outputs}: $P(k)$ (\param{pofk_ngrid}, \param{pofk_assignment}, interlaced; per species with two),
+      GADGET files and images at \param{output_redshifts}.
+\end{itemize}
+
+\begin{paramfile}[TreePMCode (the parameter file is \code{key = value})]
+Npart_1D   = 256
+box        = 256.0
+Nmesh      = 512        # the number of tasks must divide it
+asmth      = 1.25       # r_s in PM cells
+softening  = 0.0333     # in units of the mean particle spacing
+softening_bc = 0.5      # CDM and baryons: the partner pairs
+backend    = tree
+opening_criterion  = relative
+relative_tolerance = 0.005
+timestep_method    = gadget
+output_redshifts   = 1, 0
+\end{paramfile}
+
+\paragraph*{CDM and baryons: the partner softening.} With \param{baryon_lattice} \code{= same} every baryon starts on top
+of its CDM partner, a few hundredths of a spacing $\Delta$ away. With a force that resolves the spacing the pair is a
+harmonic oscillator with $\omega^2\sim Gm/\epsilon^3$, $(\Delta/\epsilon)^3\sim3\times10^4$ times the fluid's
+$4\pi G\bar\rho$ for $\epsilon=\Delta/30$: each baryon locks onto its partner within a small fraction of a Hubble time.
+The baryon--CDM split is lost ($P_b/P_c=1.000$ at $z=3$ in $\Lambda$CDM, linear 0.97), the baryons catch up too early
+and the total $P(k)$ grows $\sim2\%$ too much ($256^3$ in $512\Mpch$); with a fifth force on the CDM its split is
+suppressed too. The force of every particle is therefore that with \param{softening}, plus, for its partner (IDs
+$i$ and $i\pm N$; within the cutoff, so among the sources), the difference of the pair force with the support
+$2.8\,$\param{softening_bc}$\,\Delta$ and with \param{softening} (the long-range parts cancel). Softening \emph{all}
+CDM--baryon pairs instead fixes the large-scale split only with a softening that suppresses the baryons at
+$k\sim1/\Delta$ and makes the species differ in $\Lambda$CDM. A smaller \param{softening_bc} than 0.5 leaves the partners
+partly locked, a larger one removes the partner's share of the physical restoring force (the split overshoots).
+
+\begin{validation}[Validation: TreePMCode]
+\file{TreePMCode/tests} (1, 2 and 4 tasks): the force of a Gaussian blob against the exact periodic force (rms errors
+3.7/2.1/1.3/0.4\% at $r/\sigma$ in $[0.5,1)$/$[1,2)$/$[2,4)$/$[4,8)$, the particle noise); a Zel'dovich plane wave
+(2.2\% in $x$, 2.5\% in $v$, the same on 1, 2 and 4 tasks to 14 digits); the CDM--baryon growth with coupled
+quintessence and dark scattering against the linear two-fluid growth (0.1\%); the same with softening 1/30 and the
+partner softening ($D_b/D_c=0.7814$ against 0.7848 for $\beta=0.3$; without it the run is unstable, 0.19--0.45); GADGET
+steps against 160 common steps. CDM and baryons in $512\Mpch$ from $z=24$ with tables of the Einstein--Boltzmann solver:
+$64^3$, $P_b/P_c$ within 0.2\% of linear for $\Lambda$CDM ($z=3$--0) and for the Fading Dark Sector with $c'=0.1$ at
+$z=3$ and 1 (a 1\% weaker split at $z=0$), the total equal to a one-fluid run to $<0.4\%$; $256^3$ ($\Lambda$CDM),
+$P_b/P_c$ equal to linear to $10^{-3}$ for $k<0.25\hMpc$ at $z=3$--1.5 and the total equal to the one-fluid run to
+$10^{-4}$ ($k<0.75\hMpc$).
+
+Against the SimulationCode TreePM reference runs (\cref{sec:sr-simcode}): with \param{deconvolve} \code{= false}, as
+they were run, TreePMCode reproduces them to 0.3\% at all $k$. With the window deconvolved the result no longer depends
+on the split (PM $64^3$ and $256^3$ agree to 0.5\%), and against SimulationCode run with
+\param{force_deconvolve_window} \code{= true} (1024 steps) the cell list agrees to 0.11\% for $k\le1\hMpc$ at $z=0$
+(0.7\% up to the particle Nyquist frequency), and the tree with the relative criterion to 0.16\% / 0.23\%
+(\param{relative_tolerance} 0.005 / 0.002; 2.0\% / 0.9\% up to $k_{\rm Ny}$) in 0.6--0.7 of the time.
+(\file{TreePMCode/parameterfile_simcode_reference.txt}.)
+
+Against EuclidEmulator2 \cite{Knabenhans2021} ($64^3$ in $128\Mpch$, $z=0$): $P/P_{\rm EE2}$ is 1.02/0.89/0.86 at
+$k=0.5/1/1.5\hMpc$ with GADGET steps (0.86/0.54/0.33 with 40 common steps), against 0.92/0.73/0.63 for \file{AMRCode}
+with RAMSES steps and 0.98/0.78/0.62 for SimulationCode's PM on $128^3$; the mass resolution limits every code above
+$k\sim1\hMpc$.
+\end{validation}
+
+\begin{caveat}
+The ghosts and the tree are rebuilt at every short-range sub-step (GADGET-2 drifts the tree nodes); the load is
+balanced by particle count, not work. The partner softening fixes the coupling of the pairs that start together; the
+relative mode carried by displacements is still scrambled in collapsed regions (\file{SimulationCode/SPECIES.md}).
+TreePMCode is built with OpenMP: with one MPI task per core set \code{OMP_NUM_THREADS=1}.
+\end{caveat}

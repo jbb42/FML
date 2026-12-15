@@ -24,14 +24,17 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         int product_mesh{0}; // 0 keeps the original shared mesh; otherwise padded LPT/operator mesh.
     };
 
-    // Real-space unbiased LPT matter -> Eulerian quadratic bias -> explicitly selected Fourier modes.
+    // Real-space unbiased LPT matter -> Eulerian bias (BiasOrder 2: quadratic, 4 operators; 3: cubic, 8 operators,
+    // EulerianBias.h) -> explicitly selected Fourier modes.
     // Select smooth assignment or PSWF NUFFT with its matched discrete position adjoint.
-    template <class GridType = FML::GRID::FFTWGrid<3>>
+    template <class GridType = FML::GRID::FFTWGrid<3>, int BiasOrder = 2>
     class DistributedEulerianLPTModelT {
       public:
         using Grid = GridType;
         using Matter = DistributedLPTModelT<Grid>;
-        using Bias = EULERIAN::QuadraticBias<Grid>;
+        using Bias = EULERIAN::EulerianBias<Grid, BiasOrder>;
+        static constexpr size_t NBias = Bias::size;
+        static constexpr int bias_order = BiasOrder;
 
       private:
         const EulerianLPTConfiguration config_;
@@ -196,14 +199,15 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         }
 
       public:
-        // Supply all four bias priors explicitly, including physical units for the Laplacian coefficient.
+        // Supply all bias priors explicitly, including physical units for the Laplacian coefficient.
         DistributedEulerianLPTModelT(EulerianLPTConfiguration c,
                                      Spectrum spectrum,
-                                     std::array<Parameter, 4> bias_parameters,
-                                     const FML::Domain & domain = FML::domain)
+                                     std::array<Parameter, NBias> bias_parameters,
+                                     const FML::Domain & domain = FML::default_particle_domain)
             : config_(c), spectrum_size_(spectrum.parameters.size()), spectrum_(spectrum),
               matter_(gravity_config(c), spectrum, {}, {}, domain),
-              bias_(FML::GRID::make_grid<Grid>(product_size(c), 0, 0, domain), c.boxsize, c.matter_band), parameters_() {
+              bias_(FML::GRID::make_grid<Grid>(product_size(c), 0, 0, domain), c.boxsize, c.matter_band),
+              parameters_() {
             controls({double(c.mesh), double(c.product_mesh), c.likelihood_band.cutoff,
                       double(c.likelihood_band.geometry)});
             if (c.mesh != product_mesh()) {
@@ -216,7 +220,8 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                                                                          std::vector<Parameter>{}, domain);
             }
             local([&] { parameters_ = spectrum.parameters; });
-            const std::array<std::string, 4> names = {"b_delta", "b_delta2", "b_K2", "b_laplacian"};
+            const std::array<std::string, 8> names = {"b_delta", "b_delta2", "b_K2", "b_laplacian",
+                                                      "b_delta3", "b_delta_K2", "b_K3", "b_td"};
             bool valid = true;
             std::vector<double> specs;
             local([&] {
@@ -306,7 +311,7 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             auto grid = FML::GRID::make_grid<Grid>(config_.mesh, 0, 0, domain());
             grid.fill_fourier_grid(FML::GRID::ComplexType(0));
             for (size_t j = 0; j < data.size(); ++j)
-                grid.set_fourier_from_index(modes_[j].fourier_index, data[j]);
+                grid.set_fourier_from_index(modes_[j].fourier_index, FML::GRID::ComplexType(data[j]));
             grid.set_grid_status_real(false);
             grid.fftw_c2r();
             grid.fftw_r2c();
@@ -324,15 +329,15 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             const auto & mk = matter_.predict(lift_white(s, w), matter_parameters(p), w.matter);
             w.grid.fill_fourier_grid(FML::GRID::ComplexType(0));
             for (size_t j = 0; j < mk.size(); ++j)
-                w.grid.set_fourier_from_index(matter_.modes()[j].fourier_index, mk[j]);
+                w.grid.set_fourier_from_index(matter_.modes()[j].fourier_index, FML::GRID::ComplexType(mk[j]));
             w.grid.set_grid_status_real(false);
-            w.grid.fftw_c2r();
-            const auto & columns = bias_.evaluate(real_field(w.grid), w.bias);
+            // The bias operators start from the matter modes directly (no c2r here and r2c in the bias).
+            const auto & columns = bias_.evaluate_fourier(w.grid, w.bias);
             Field tracer;
             local([&] {
                 tracer.assign(matter_.cells(), 0.);
                 for (size_t q = 0; q < matter_.cells(); ++q)
-                    for (size_t a = 0; a < 4; ++a)
+                    for (size_t a = 0; a < NBias; ++a)
                         tracer[q] += p[spectrum_size_ + a] * columns[a][q];
                 w.prediction.resize(modes_.size());
                 w.parameters = p;
@@ -352,16 +357,16 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         }
         // Fourier columns at the latest forward state, for exact fixed-IC bias likelihood caching.
         // Scratch FFTs leave the matter/operator reverse tape intact.
-        std::array<Modes, 4> bias_modes(Workspace & w) const {
+        std::array<Modes, NBias> bias_modes(Workspace & w) const {
             check(w);
             require(w.valid, "[EulerianLPT] Bias columns require a successful forward");
             const auto & columns = bias_.columns(w.bias);
-            std::array<Modes, 4> result;
+            std::array<Modes, NBias> result;
             local([&] {
                 for (auto & c : result)
                     c.resize(modes_.size());
             });
-            for (size_t a = 0; a < 4; ++a) {
+            for (size_t a = 0; a < NBias; ++a) {
                 to_grid(columns[a], w.grid);
                 w.grid.fftw_r2c();
                 const auto & observed = observation_fourier(w);
@@ -380,20 +385,12 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             check(w);
             require(w.valid && w.parameters == p, "[EulerianLPT] Pullback needs matching forward");
             finite_modes(g, modes_.size());
-            const double n3 = double(matter_.layout().global_cells);
-            auto & observation = compact_ ? w.compact_grid : w.grid;
-            observation.fill_fourier_grid(FML::GRID::ComplexType(0));
-            for (size_t j = 0; j < g.size(); ++j)
-                observation.set_fourier_from_index(modes_[j].fourier_index, g[j] / n3);
-            observation.set_grid_status_real(false);
-            if (compact_) w.lift_plan->apply(observation, w.grid);
-            w.grid.fftw_c2r();
-            const Field tracer_bar = real_field(w.grid);
+            const Field tracer_bar = tracer_cotangent(g, w);
             const auto & columns = bias_.columns(w.bias);
             typename Bias::Columns cb;
             local([&] {
                 gp.assign(p.size(), 0.);
-                for (size_t a = 0; a < 4; ++a) {
+                for (size_t a = 0; a < NBias; ++a) {
                     cb[a].resize(matter_.cells());
                     for (size_t q = 0; q < matter_.cells(); ++q) {
                         cb[a][q] = p[spectrum_size_ + a] * tracer_bar[q];
@@ -401,9 +398,46 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                     }
                 }
             });
-            const auto matter_bar = bias_.pullback(cb, w.bias);
-            to_grid(matter_bar, w.grid);
-            w.grid.fftw_r2c();
+            operator_pullback(cb, p, w, gs, gp);
+        }
+        // Reverse of the NBias Fourier bias columns (bias_modes) with one cotangent per column, in the
+        // same weighted convention: d U = sum_a sum_k w_k Re(conj(g_a,k) dC_a,k). Gives the white-field
+        // and spectrum-parameter derivatives (local scalars, reduce once); the bias entries of gp are
+        // zero, since the columns do not depend on the bias coefficients. Needs a matching forward.
+        void pullback_columns(const std::vector<double> & p,
+                              const std::array<Modes, NBias> & g,
+                              Workspace & w,
+                              Field & gs,
+                              std::vector<double> & gp) const {
+            check(w);
+            require(w.valid && w.parameters == p, "[EulerianLPT] Column pullback needs matching forward");
+            for (const auto & column : g)
+                finite_modes(column, modes_.size());
+            typename Bias::Columns cb;
+            for (size_t a = 0; a < NBias; ++a)
+                cb[a] = tracer_cotangent(g[a], w);
+            local([&] { gp.assign(p.size(), 0.); });
+            operator_pullback(cb, p, w, gs, gp);
+        }
+
+      private:
+        // Real-cell cotangent of the tracer on the product mesh for an observed-mode cotangent.
+        Field tracer_cotangent(const Modes & g, Workspace & w) const {
+            const double n3 = double(matter_.layout().global_cells);
+            auto & observation = compact_ ? w.compact_grid : w.grid;
+            observation.fill_fourier_grid(FML::GRID::ComplexType(0));
+            for (size_t j = 0; j < g.size(); ++j)
+                observation.set_fourier_from_index(modes_[j].fourier_index, FML::GRID::ComplexType(g[j] / n3));
+            observation.set_grid_status_real(false);
+            if (compact_) w.lift_plan->apply(observation, w.grid);
+            w.grid.fftw_c2r();
+            return real_field(w.grid);
+        }
+        // Operator columns -> evolved matter -> LPT -> white field (and spectrum parameters).
+        void operator_pullback(const typename Bias::Columns & cb, const std::vector<double> & p, Workspace & w,
+                               Field & gs, std::vector<double> & gp) const {
+            const double n3 = double(matter_.layout().global_cells);
+            bias_.pullback_fourier(cb, w.bias, w.grid); // Fourier coefficients of the matter cotangent
             Modes gm;
             local([&] {
                 gm.resize(matter_.modes().size());
@@ -420,6 +454,8 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             }
             std::copy(pm.begin(), pm.begin() + spectrum_size_, gp.begin());
         }
+
+      public:
         // Diagonal precision of the zero-field Gaussian linearization. Quadratic bias
         // has no linear contribution. The operator acts on the sampled mesh and uses
         // the posterior's noise; parameters/noise are frozen by the HMC driver.
@@ -554,10 +590,10 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             return compact_ ? Execution<DistributedLinearModelT<Grid>>::hmc(*compact_) : matter_.hmc_execution();
         }
     };
-    template <class Grid>
-    struct PosteriorFieldMetric<DistributedEulerianLPTModelT<Grid>, GaussianFieldLikelihood> {
+    template <class Grid, int BiasOrder>
+    struct PosteriorFieldMetric<DistributedEulerianLPTModelT<Grid, BiasOrder>, GaussianFieldLikelihood> {
         template <class Work>
-        static Field apply(const DistributedEulerianLPTModelT<Grid> & model,
+        static Field apply(const DistributedEulerianLPTModelT<Grid, BiasOrder> & model,
                            const GaussianFieldLikelihood & likelihood,
                            const GaussianNoise & noise,
                            const Field & input,
@@ -572,32 +608,10 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                                                      noise.log_power(parameters));
         }
     };
-    template <class Grid>
-    struct Execution<DistributedEulerianLPTModelT<Grid>> {
-        using Forward = DistributedEulerianLPTModelT<Grid>;
-        static void validate(const Forward & m, const Field & s, const std::vector<double> & p) {
-            m.validate_state(s, p);
-        }
-        static double sum(const Forward & m, double x) { return m.sum(x); }
-        static double maximum(const Forward & m, double x) { return m.maximum(x); }
-        static void map_controls(const Forward & m, bool vary, int n, double tol) {
-            m.controls({double(vary), double(n), tol});
-        }
-        static void hmc_controls(const Forward & m, bool vary, const FML::MCMC::HMCOptions & o) {
-            m.controls({double(vary),
-                        double(o.warmup),
-                        double(o.samples),
-                        double(o.n_leapfrog),
-                        double(o.jitter),
-                        o.step_size,
-                        double(o.adapt_step_size),
-                        o.target_acceptance,
-                        double(o.adapt_mass),
-                        o.divergence_threshold,
-                        double(o.seed >> 32),
-                        double(o.seed & 0xffffffffu),
-                        double(o.verbose_every)});
-        }
+    template <class Grid, int BiasOrder>
+    struct Execution<DistributedEulerianLPTModelT<Grid, BiasOrder>>
+        : DETAIL::DistributedExecution<DistributedEulerianLPTModelT<Grid, BiasOrder>> {
+        using Forward = DistributedEulerianLPTModelT<Grid, BiasOrder>;
         template <class Likelihood>
         static Likelihood likelihood(const Forward & m, Modes data) {
             if constexpr (std::is_same_v<Likelihood, GaussianFieldLikelihood>)
@@ -611,17 +625,17 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
     };
     using DistributedEulerianLPTModel = DistributedEulerianLPTModelT<>;
     // No noise coordinate is present in this model's scalar vector. Use an explicit fixed-noise posterior.
-    template <class Grid>
-    BasicPosterior<DistributedEulerianLPTModelT<Grid>>
-    fixed_noise_posterior(const DistributedEulerianLPTModelT<Grid> & model,
+    template <class Grid, int BiasOrder>
+    BasicPosterior<DistributedEulerianLPTModelT<Grid, BiasOrder>>
+    fixed_noise_posterior(const DistributedEulerianLPTModelT<Grid, BiasOrder> & model,
                           Modes data,
                           double noise_power,
                           InitialFieldPrior field_prior = InitialFieldPrior::WhitenedGaussian) {
         return {model, std::move(data), GaussianNoise::fixed_power(noise_power), field_prior};
     }
-    template <class Grid>
-    BasicPosterior<DistributedEulerianLPTModelT<Grid>>
-    fixed_noise_posterior(DistributedEulerianLPTModelT<Grid> &&,
+    template <class Grid, int BiasOrder>
+    BasicPosterior<DistributedEulerianLPTModelT<Grid, BiasOrder>>
+    fixed_noise_posterior(DistributedEulerianLPTModelT<Grid, BiasOrder> &&,
                           Modes,
                           double,
                           InitialFieldPrior = InitialFieldPrior::WhitenedGaussian) = delete;

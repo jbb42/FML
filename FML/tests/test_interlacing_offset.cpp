@@ -43,8 +43,8 @@ std::vector<P> particles(bool empty_rank) {
     using Pos = std::remove_cv_t<std::remove_reference_t<decltype(P{}.pos[0])>>;
     for (size_t j = 0; j < p.size(); j++) {
         for (int d = 0; d < N; d++) {
-            const Pos lo = d == 0 ? Pos(FML::xmin_domain) : Pos(0);
-            const Pos hi = d == 0 ? Pos(FML::xmax_domain) : Pos(1);
+            const Pos lo = d == 0 ? Pos(FML::default_particle_domain.x_min(FML::ThisTask)) : Pos(0);
+            const Pos hi = d == 0 ? Pos(FML::default_particle_domain.x_max(FML::ThisTask)) : Pos(1);
             Pos x = Pos(double(lo) + (double(hi) - lo) * uniform(rng));
             if (j % 7 == 0)
                 x = lo;
@@ -146,7 +146,7 @@ void run_case(const std::string & label, bool empty_rank = false) {
         worst_legacy = std::max(worst_legacy, relative_difference(actual, reference, true));
 
         // Reference for the old generalized algorithm: shift a copy, deposit and undo the Fourier phase.
-        for (int order : {1, 2, 4, 8}) {
+        for (int order : {1, 2, 4, 8, 3, 7, 13}) {
             reference.fill_fourier_grid(0.0);
             reference.set_grid_status_real(false);
             const auto shifts = I::generate_interlacing_shifts<N>(order, 1.0 / nmesh);
@@ -173,13 +173,15 @@ void run_case(const std::string & label, bool empty_rank = false) {
             FML::SumOverTasks(&mean_weight);
             mean_weight /= total;
         }
-        double dc = FML::ThisTask == 0 ? double(std::abs(actual.get_fourier_from_index(0) - mean_weight)) : 0;
+        double dc = FML::ThisTask == 0 ?
+                        double(std::abs(actual.get_fourier_from_index(0) - FML::GRID::FloatType(mean_weight))) :
+                        0;
         FML::MaxOverTasks(&dc);
-        conserved = conserved && dc < 1e-11;
+        conserved = conserved && dc < FML::TESTS::grid_tol(1e-11, 1e-5);
     }
-    check(worst_deposition < 2e-12, label + " shifted deposition matches explicit-shift reference");
-    check(worst_legacy < 2e-12, label + " legacy two-grid Fourier field unchanged");
-    check(worst_multi < 2e-12, label + " generalized 1/2/4/8-grid Fourier fields agree");
+    check(worst_deposition < FML::TESTS::grid_tol(2e-12, 1e-5), label + " shifted deposition matches explicit-shift reference");
+    check(worst_legacy < FML::TESTS::grid_tol(2e-12, 1e-5), label + " legacy two-grid Fourier field unchanged");
+    check(worst_multi < FML::TESTS::grid_tol(2e-12, 1e-5), label + " generalized 1/2/4/8/3/7/13-grid Fourier fields agree");
     check(conserved, label + " mass/weight is conserved");
     check(p.empty() || std::memcmp(original.data(), p.data(), original.size()) == 0,
           label + " all particle bytes preserved exactly");

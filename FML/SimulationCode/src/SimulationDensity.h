@@ -9,6 +9,7 @@
 //                  the linear N-body gauge source             (force_nbody_gauge)
 //                  the neutrino particles                     (particle_neutrinos)
 //                  linear massive neutrinos                   (force_linear_massive_neutrinos)
+//                  the SuperEasy neutrino response            (force_supereasy_massive_neutrinos)
 //
 // The P(k) of the particles (and of each species and the total) is binned up at every step on the way.
 //=============================================================================
@@ -53,6 +54,8 @@ void NBodySimulation<NDIM, T>::compute_density_field_fourier(FFTWGrid<NDIM> & de
             total_shotnoise_value = total_shotnoise(a);
     } else if (force.linear_massive_neutrinos and cosmo->get_fMNu() > 0.0 and transfers) {
         add_linear_neutrinos(density_grid_fourier, a);
+    } else if (force.supereasy_massive_neutrinos and grav->supereasy_response()) {
+        add_supereasy_neutrinos(density_grid_fourier, a);
     } else {
         has_total = false;
     }
@@ -77,15 +80,6 @@ void NBodySimulation<NDIM, T>::assign_cb_particles_to_grid(FFTWGrid<NDIM> & dens
                                                            double a,
                                                            const SIMCODE::ForceSettings & force,
                                                            bool bin_pofk) {
-    if (force.density_method == "nufft") {
-        // The exact Fourier modes (no window function, no aliasing) for |m_i| < Nmesh/2
-        FML::NUFFT::particles_to_fourier_grid_nufft<NDIM>(part.get_particles_ptr(),
-                                                          part.get_npart(),
-                                                          part.get_npart_total(),
-                                                          density_grid_fourier,
-                                                          force.nufft_epsilon);
-        return;
-    }
     if (force.density_method == "sheet" or force.density_method == "sheet_nufft") {
         if constexpr (FML::PARTICLE::has_get_q<T>()) {
             FML::INTERPOLATION::particles_to_fourier_grid_sheet<NDIM>(
@@ -103,24 +97,34 @@ void NBodySimulation<NDIM, T>::assign_cb_particles_to_grid(FFTWGrid<NDIM> & dens
     }
 
     // Each CDM+baryon species to a grid. The first one goes into density_grid_fourier and the others are added
-    // with their weights
+    // with their weights. With force_density_method = nufft: the exact Fourier modes (no window function, no
+    // aliasing) for |m_i| < Nmesh/2
+    const bool nufft = force.density_method == "nufft";
     int ncb = 0;
     for (auto & info : species)
         ncb += info.in_cb() ? 1 : 0;
-    const bool bin_species = ncb > 1 and params.pofk.every_step and bin_pofk;
+    const bool bin_species = ncb > 1 and params.pofk.every_step and bin_pofk and not particles_shifted();
     int icb = 0;
     double weight_first = 1.0;
     for_each_cb_species([&](MPIParticles & particles, const SIMCODE::SpeciesInfo & info) {
         auto assign = [&](FFTWGrid<NDIM> & grid) {
-            FML::INTERPOLATION::particles_to_grid(particles.get_particles_ptr(),
-                                                  particles.get_npart(),
-                                                  particles.get_npart_total(),
-                                                  grid,
-                                                  force.density_assignment_method);
-            grid.fftw_r2c();
+            if (nufft) {
+                FML::NUFFT::particles_to_fourier_grid_nufft<NDIM>(particles.get_particles_ptr(),
+                                                                  particles.get_npart(),
+                                                                  particles.get_npart_total(),
+                                                                  grid,
+                                                                  force.nufft_epsilon);
+            } else {
+                FML::INTERPOLATION::particles_to_grid(particles.get_particles_ptr(),
+                                                      particles.get_npart(),
+                                                      particles.get_npart_total(),
+                                                      grid,
+                                                      force.density_assignment_method);
+                grid.fftw_r2c();
+            }
             if (bin_species)
                 bin_up_power_spectrum_every_step(grid,
-                                                 true,
+                                                 not nufft,
                                                  params.pofk.subtract_shotnoise ? species_shotnoise(info) : 0.0,
                                                  a,
                                                  pofk_species_every_step[info.species]);
@@ -185,10 +189,14 @@ void NBodySimulation<NDIM, T>::add_neutrino_particles(FFTWGrid<NDIM> & density_g
             part_neutrinos,
             a,
             params.force.neutrino_energy_density);
-        part_neutrinos.density_fourier(density_nu, current_force.density_assignment_method);
+        const bool nufft = current_force.density_method == "nufft";
+        if (nufft)
+            part_neutrinos.density_fourier_nufft(density_nu, current_force.nufft_epsilon);
+        else
+            part_neutrinos.density_fourier(density_nu, current_force.density_assignment_method);
         if (params.pofk.every_step and not particles_shifted())
             bin_up_power_spectrum_every_step(density_nu,
-                                             true,
+                                             not nufft,
                                              params.pofk.subtract_shotnoise ? part_neutrinos.shotnoise() : 0.0,
                                              a,
                                              pofk_species_every_step[SIMCODE::ParticleSpecies::MassiveNeutrino]);
@@ -200,6 +208,23 @@ void NBodySimulation<NDIM, T>::add_neutrino_particles(FFTWGrid<NDIM> & density_g
                                                 density_nu,
                                                 1.0 - fMNu,
                                                 fMNu * neutrino_energy_factor(a));
+}
+
+/// SuperEasy massive neutrinos (Chen, Upadhye & Wong 2021, arXiv:2011.12504, eq. 3.20): delta_m = (1 - f_nu) delta_cb +
+/// f_nu delta_nu with delta_nu = delta_cb nu_over_cb(k, a) of the response (Neutrinos.h), the same as in the growth
+/// factors. No transfer functions and no stored initial field. With force_neutrino_energy_density the neutrino term
+/// is f_nu <E/m>(a) delta_nu, as for the linear neutrinos
+template <int NDIM, class T>
+void NBodySimulation<NDIM, T>::add_supereasy_neutrinos(FFTWGrid<NDIM> & density_grid_fourier, double a) {
+    if (FML::ThisTask == 0)
+        std::cout << "Adding on the massive neutrinos to the densityfield using the SuperEasy linear response\n";
+    const auto & response = *grav->supereasy_response();
+    const double fMNu = cosmo->get_fMNu();
+    const double fMNu_source = fMNu * neutrino_energy_factor(a);
+    const double koverkBox = 1.0 / params.simulation.boxsize;
+    FML::GRID::transform_fourier_modes<NDIM>(density_grid_fourier, [&](double kmag, auto delta_cb) {
+        return delta_cb * FML::GRID::FloatType((1.0 - fMNu) + fMNu_source * response.nu_over_cb(kmag * koverkBox, a));
+    });
 }
 
 /// Linear massive neutrinos: delta_m = (1 - f_nu) delta_cb + f_nu delta_cb(k,zini) T_nu(k,z) / T_cb(k,zini)
@@ -223,13 +248,23 @@ void NBodySimulation<NDIM, T>::add_linear_neutrinos(FFTWGrid<NDIM> & density_gri
     const double kmax_grid = std::sqrt(double(NDIM)) * M_PI * density_grid_fourier.get_nmesh() * koverkBox;
     const double kmax =
         std::max(std::min(1.001 * kmax_grid, std::max(kmax_grid, transfers->range().kmax_hmpc)), 1.01 * kmin);
+    // Forward initial conditions (the transfer functions at zini): delta_nu = delta_cb(zini) T_nu(z) / T_cb(zini).
+    // Back-scaled ones (ic_input_redshift != ic_initial_redshift): delta_cb(zini) is the input scaled with the code's
+    // growth D(k, a), not the Boltzmann delta_cb(zini), so we use the linear CDM+baryons of the code times the
+    // Boltzmann ratio at the same time, delta_nu = delta_cb(zini) D(k,z)/D(k,zini) T_nu(z)/T_cb(z), as in the growth
+    // equations the back-scaling uses (else from z = 1000 P_cb(z = 0) was off by -10% at k = 1e-3 h/Mpc)
+    const bool back_scaled = std::fabs(params.ic.input_redshift - ic_initial_redshift) > 1e-6;
     const Spline ratio = SIMCODE::spline_of_logk(
         kmin,
         kmax,
         [&](double logk) {
             const double k = std::exp(logk);
-            return transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, k, a) /
-                   transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, k, aini);
+            const double T_nu = transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::MassiveNeutrino, k, a);
+            if (not back_scaled)
+                return T_nu / transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, k, aini);
+            const double koverH0 = k / grav->H0_hmpc;
+            return T_nu / transfers->density_over_k_mpc2(SIMCODE::TransferSpecies::CDMBaryon, k, a) *
+                   grav->get_D_1LPT(a, koverH0) / grav->get_D_1LPT(aini, koverH0);
         },
         "T_nu(k,z) / T_cb(k,zini)");
     auto norm = [&](double kBox) { return ratio(SIMCODE::clamped_logk(kBox * koverkBox, kmin, kmax)); };
@@ -238,7 +273,9 @@ void NBodySimulation<NDIM, T>::add_linear_neutrinos(FFTWGrid<NDIM> & density_gri
     // force_neutrino_energy_density the neutrino term is f_nu <E/m>(a) delta_nu (delta_nu from the transfer functions
     // is the energy-density contrast)
     const double fMNu = cosmo->get_fMNu();
-    const double fMNu_source = fMNu * neutrino_energy_factor(a);
+    // Before the tables (a start where the neutrinos are relativistic, GravityModel::compute_growth_factors) they do
+    // not cluster, as in the growth factors
+    const double fMNu_source = a < transfers->range().amin ? 0.0 : fMNu * neutrino_energy_factor(a);
     const auto & delta_ini_grid = initial_density_in_particle_frame();
     FML::GRID::for_each_fourier_mode<NDIM>(density_grid_fourier, [&](size_t fourier_index, double kmag) {
         auto delta_ini = delta_ini_grid.get_fourier_from_index(fourier_index);
@@ -264,11 +301,39 @@ void NBodySimulation<NDIM, T>::store_initial_density_field(const FFTWGrid<NDIM> 
     FML::assert_mpi(not particles_shifted(),
                     "The initial density field must be stored from the particles without the interlacing shift");
     // With the early-time force the late-time field is computed from the particles with the late-time settings
+    // Linear massive neutrinos: the growth equations (back-scaling, time stepping) use the energy density of the
+    // neutrinos; with their mass density in the force the two differ while the neutrinos are relativistic (from
+    // z = 1000 with 0.1 eV: -12% in P_cb(k = 1e-3 h/Mpc, z = 0) back-scaled, -0.1% with force_neutrino_energy_density)
+    if (not initial_density_field.stored(false) and not nbody_gauge and params.force.linear_massive_neutrinos and
+        cosmo->get_fMNu() > 0.0 and not params.force.neutrino_energy_density) {
+        const double EoverM = cosmo->get_neutrino_mean_energy_factor(a);
+        if (FML::ThisTask == 0 and EoverM > 1.01)
+            std::cout << "WARNING: the massive neutrinos have <E/m> = " << EoverM
+                      << " at the initial redshift: use force_neutrino_energy_density = true (the growth factors "
+                         "use their energy density)\n";
+    }
     const auto nleftright = FML::INTERPOLATION::get_extra_slices(params.force.density_assignment_method);
     initial_density_field.store(
         density_grid_fourier, early_force, params.force.nmesh, nleftright.first, nleftright.second, [&](auto & grid) {
             assign_cb_particles_to_grid(grid, a, params.force, false);
         });
+}
+
+/// Store delta_cb(k,zini) from the particles before the first step, for the linear sources (N-body gauge source,
+/// linear massive neutrinos), when the first force evaluation is not at zini (BullFrog). Nothing if not needed
+template <int NDIM, class T>
+void NBodySimulation<NDIM, T>::store_initial_density_field_from_particles(double a) {
+    const bool linear_neutrinos = not nbody_gauge and not has_neutrino_particles() and
+                                  params.force.linear_massive_neutrinos and cosmo->get_fMNu() > 0.0 and transfers;
+    if (not(nbody_gauge or linear_neutrinos))
+        return;
+    set_force_settings_for_step(a);
+    if (initial_density_field.stored(early_force))
+        return;
+    const auto nleftright = FML::INTERPOLATION::get_extra_slices(current_force.density_assignment_method);
+    FFTWGrid<NDIM> & grid = pm_density_workspace(current_force.nmesh, nleftright.first, nleftright.second);
+    assign_cb_particles_to_grid(grid, a, current_force);
+    store_initial_density_field(grid, a);
 }
 
 /// Bin up P(k) of a density field (deconvolving the window of the force density assignment), subtract the shot noise

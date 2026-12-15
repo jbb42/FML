@@ -12,13 +12,60 @@
 //   gauss_<name>     = mean, sigma                                an additional Gaussian prior on it
 //   mcmc_chains, mcmc_threads, mcmc_burn_in, mcmc_adapt_every, mcmc_min_samples, mcmc_max_steps, mcmc_check_every,
 //   mcmc_Rminus1, mcmc_seed, mcmc_output (output root, e.g. chains/lcdm), mcmc_sound_horizon (recombination | fit)
-//   mcmc_covmat      = file    initial proposal covariance (GetDist .covmat: "# name1 name2 ..." + matrix);
-//                              parameters not in the file get their diagonal proposal^2
+//   mcmc_covmat      = file    initial proposal covariance (GetDist .covmat: "# name1 name2 ..." + matrix), matched by
+//                              name, also CosmoMC/Cobaya/Planck names (omegabh2, omch2, theta, tau, ns, ...);
+//                              parameters not in the file get their diagonal proposal^2, others are ignored
 //   mcmc_resume      = true    continue from <mcmc_output>_<i>.checkpoint (written after every round unless
 //                              mcmc_checkpoint = false) if present for all chains
 //   mcmc_oversample_fast = n   fast-only updates per step for the nuisance parameters (default 4; the theory is
 //                              cached, so these cost only the likelihood)
-//   sampler          = mcmc (default) | minimize | hessian
+//   mcmc_Rminus1_cl  = x       also stop only when the 95% bounds agree between chains to x sigma (Cobaya's
+//                              Rminus1_cl_stop, e.g. 0.2; default 0: off); mcmc_Rminus1_cl_level (0.95)
+//   mcmc_min_ess     = n       also stop only when the smallest bulk/tail ESS of the sampled parameters is >= n
+//                              (default 0: off; with mcmc_chains = 1 this is the stopping rule)
+//   mcmc_proposal    = gaussian (default) | random_direction   proposal shape (Sampler.h, ProposalKind);
+//                              mcmc_target_acceptance (default 0.25 / 0.35)
+//   mcmc_hessian_covmat = true initial proposal from the Hessian at the best fit (found with the minimize_*
+//                              options, one start unless minimize_starts is given; mcmc_covmat, if given, only
+//                              whitens the minimizer), written to <mcmc_output>.hessian.covmat
+//   sampler          = mcmc (default) | minimize | hessian | importance | nested | ensemble | evaluate
+//   sampler = evaluate: one point (the start values) instead of sampling: every parameter, the chi^2 and the time of
+//                      each likelihood, the time of the theory, the derived parameters and ln posterior, and the
+//                      measured speeds of the slow and fast parameters with the oversampling measure_speeds would
+//                      choose (as Cobaya's evaluate sampler)
+//   mcmc_drag = true           drag the nuisance (fast) parameters along each slow proposal (Neal 2005, as CosmoMC/
+//                              Cobaya drag) instead of separate fast updates; mcmc_drag_steps (default: max(2,
+//                              mcmc_oversample_fast)); best when the nuisance parameters depend nonlinearly on the
+//                              cosmology
+//   mcmc_measure_speeds = true time slow and fast evaluations before the burn-in and set the fast updates per step to
+//                              (t_slow / t_fast)^mcmc_oversample_power (default 0.4)
+//   mcmc_max_tries = n         a chain rejecting n slow proposals in a row after the burn-in is stuck: stop with an
+//                              error (default max(1000, 40 d); -1: never). <mcmc_output>.progress gets one line per
+//                              round (mcmc_progress = false: none)
+//   sampler = ensemble: affine-invariant ensemble sampler as emcee (MCMC/EnsembleSampler.h). ensemble_walkers
+//                      (default max(4 d, 16)), ensemble_moves (e.g. stretch:1 (default) or de:0.8,snooker:0.2; also
+//                      walk, kde), ensemble_check_every (500), ensemble_tau_factor (50: stop when steps > 50 tau),
+//                      ensemble_burn_in (-1: 3 tau), ensemble_thin (1), mcmc_max_steps; mcmc_covmat shapes the
+//                      starting ball. Output <mcmc_output>_1.txt (all walkers after the burn-in).
+//   sampler = nested:  nested sampling for the evidence ln Z and the posterior (MCMC/NestedSampler.h).
+//                      nested_method = slice (PolyChord-like, default) | ellipsoid (MultiNest-like bounds),
+//                      nested_live (default 25 d), nested_repeats (slice steps, 5 d), nested_precision (0.001),
+//                      nested_evidence_tolerance (> 0: stop as MultiNest instead), nested_enlargement (ellipsoid
+//                      volume factor, 1.5), nested_update_every (dead points between rebuilds, n_live / 20),
+//                      nested_aggressive_split (false), nested_batch (points per iteration, default MPI processes x
+//                      threads), nested_clustering (true: separate modes get their own clusters and local ln Z).
+//                      As MultiNest in the Beyond-2pt BACCO fit: ellipsoid, 1200 live points, tolerance 0.08.
+//                      Output: the posterior
+//                      as <mcmc_output>_1.txt (weighted), <mcmc_output>.evidence.txt; mcmc_seed, mcmc_threads,
+//                      mcmc_resume and mcmc_checkpoint apply. Gaussian priors (gauss_*) are part of the prior.
+//   importance_chains = root   (sampler = importance, implied by this key) instead of sampling: reweight the chains
+//                              <root>_*.txt of an earlier run (GetDist format, e.g. from ./mcmc) to the posterior
+//                              of this file (MCMC/Importance.h): add or replace likelihoods, change priors; the
+//                              chains need columns for all sampled parameters of this file. Written to
+//                              <mcmc_output>_*.txt (must differ from root) with .summary.txt and .covmat. Options
+//                              importance_skip (0: our chains have no burn-in; < 1 fraction, >= 1 rows),
+//                              importance_thin (1), importance_keep_derived (true: keep derived columns that are
+//                              not recomputed). One evaluation per distinct sample, over MPI processes and threads.
 //   mcmc_hessian     = file    (sampler = hessian, implied by this key) instead of sampling: covariance from the
 //                              numerical Hessian of -ln posterior at the start point (2d^2 + 1 evaluations, spread
 //                              over MPI processes), written to file as a .covmat, then exit. The steps start at the
@@ -32,7 +79,8 @@
 //   <mcmc_output>.profile_<name>.txt The starts and the profile points are spread over MPI processes (and OpenMP
 //   threads, as the chains). cmb_mock_file, cmb_mock_lmax, cmb_mock_fsky, cmb_mock_noise, cmb_mock_beam   options of
 //   cmb_mock
-// Entries on the command line replace those of the file (also sample_* and gauss_*).
+// Entries on the command line replace those of the file (also sample_* and gauss_*; an empty value, sample_x=,
+// removes it).
 // Every other name is a parameter of ./cmb (cosmology, model and its parameters, precision) and fixes it, or a
 // nuisance parameter of a likelihood (A_planck) fixed to that value.
 //
@@ -49,6 +97,10 @@
 #include <FML/Cosmology/Common.h>
 #include <FML/CosmologyFitting/Likelihoods.h>
 #include <FML/MCMC/Sampler.h>
+#include <FML/MCMC/Chains.h>
+#include <FML/MCMC/Importance.h>
+#include <FML/MCMC/NestedSampler.h>
+#include <FML/MCMC/EnsembleSampler.h>
 #include <FML/MCMC/Minimizer.h>
 #include <FML/MCMC/Parallel.h>
 #include <FML/CosmologyFitting/SampledParameterMap.h>
@@ -162,8 +214,13 @@ int main(int argc, char ** argv) {
     std::map<std::string, std::string> like_opts;
     std::vector<SampledParameter> params;
     std::map<std::string, std::pair<double, double>> gauss;
-    std::string covmat_file, hessian_file;
-    bool threads_set = false;
+    std::string covmat_file, hessian_file, importance_root;
+    FML::MCMC::ChainReadOptions importance_read;
+    FML::MCMC::NestedOptions nopt;
+    FML::MCMC::EnsembleOptions eopt;
+    std::string ensemble_moves;
+    bool importance_keep_derived = true;
+    bool threads_set = false, minimize_starts_set = false;
     const auto labels = default_labels();
     // Strict parsers: the whole value must be used ("2.7" is not an int), booleans only true/false/1/0
     auto to_int = [](const std::string & k, const std::string & v) {
@@ -212,17 +269,87 @@ int main(int argc, char ** argv) {
                 opt.checkpoint = to_bool(k, v);
             else if (k == "mcmc_oversample_fast")
                 opt.oversample_fast = to_int(k, v);
+            else if (k == "mcmc_Rminus1_cl")
+                opt.Rminus1_cl_stop = std::stod(v);
+            else if (k == "mcmc_Rminus1_cl_level")
+                opt.Rminus1_cl_level = std::stod(v);
+            else if (k == "mcmc_min_ess")
+                opt.min_ess = std::stod(v);
+            else if (k == "mcmc_target_acceptance")
+                opt.target_acceptance = std::stod(v);
+            else if (k == "mcmc_proposal") {
+                if (v == "gaussian")
+                    opt.proposal = FML::MCMC::ProposalKind::Gaussian;
+                else if (v == "random_direction")
+                    opt.proposal = FML::MCMC::ProposalKind::RandomDirection;
+                else
+                    throw std::invalid_argument(k + ": gaussian or random_direction, not '" + v + "'");
+            } else if (k == "mcmc_hessian_covmat")
+                opt.hessian_covmat = to_bool(k, v);
+            else if (k == "mcmc_drag")
+                opt.drag = to_bool(k, v);
+            else if (k == "mcmc_drag_steps")
+                opt.drag_steps = to_int(k, v);
+            else if (k == "mcmc_measure_speeds")
+                opt.measure_speeds = to_bool(k, v);
+            else if (k == "mcmc_oversample_power")
+                opt.oversample_power = std::stod(v);
+            else if (k == "mcmc_max_tries")
+                opt.max_tries = std::stol(v);
+            else if (k == "mcmc_progress")
+                opt.progress_file = to_bool(k, v);
             else if (k == "mcmc_output")
                 opt.output_root = v;
             else if (k == "mcmc_covmat")
                 covmat_file = v;
             else if (k == "mcmc_hessian")
                 hessian_file = v;
+            else if (k == "ensemble_walkers")
+                eopt.walkers = to_int(k, v);
+            else if (k == "ensemble_moves")
+                ensemble_moves = v;
+            else if (k == "ensemble_check_every")
+                eopt.check_every = to_int(k, v);
+            else if (k == "ensemble_tau_factor")
+                eopt.tau_factor = std::stod(v);
+            else if (k == "ensemble_burn_in")
+                eopt.burn_in = std::stol(v);
+            else if (k == "ensemble_thin")
+                eopt.thin = to_int(k, v);
+            else if (k == "nested_live")
+                nopt.n_live = to_int(k, v);
+            else if (k == "nested_repeats")
+                nopt.num_repeats = to_int(k, v);
+            else if (k == "nested_precision")
+                nopt.precision = std::stod(v);
+            else if (k == "nested_batch")
+                nopt.batch = to_int(k, v);
+            else if (k == "nested_clustering")
+                nopt.clustering = to_bool(k, v);
+            else if (k == "nested_method")
+                nopt.method = v;
+            else if (k == "nested_evidence_tolerance")
+                nopt.evidence_tolerance = std::stod(v);
+            else if (k == "nested_enlargement")
+                nopt.enlargement = std::stod(v);
+            else if (k == "nested_update_every")
+                nopt.update_every = to_int(k, v);
+            else if (k == "nested_aggressive_split")
+                nopt.aggressive_split = to_bool(k, v);
+            else if (k == "importance_chains")
+                importance_root = v;
+            else if (k == "importance_skip")
+                importance_read.skip = std::stod(v);
+            else if (k == "importance_thin")
+                importance_read.thin = to_int(k, v);
+            else if (k == "importance_keep_derived")
+                importance_keep_derived = to_bool(k, v);
             else if (k == "sampler")
                 sampler = v;
-            else if (k == "minimize_starts")
+            else if (k == "minimize_starts") {
                 mopt.starts = to_int(k, v);
-            else if (k == "minimize_max_evals")
+                minimize_starts_set = true;
+            } else if (k == "minimize_max_evals")
                 mopt.max_evals = to_int(k, v);
             else if (k == "minimize_tol")
                 mopt.tol = std::stod(v);
@@ -243,6 +370,8 @@ int main(int argc, char ** argv) {
                     throw std::invalid_argument("mcmc_sound_horizon must be recombination or fit");
             } else if (lopt.count(k)) {
                 like_opts[k] = v;
+            } else if ((k.rfind("sample_", 0) == 0 || k.rfind("gauss_", 0) == 0) && trim(v).empty()) {
+                continue; // "sample_x=" on the command line removes sample_x of the file
             } else if (k.rfind("sample_", 0) == 0) {
                 const auto t = split(v);
                 if (t.size() < 4)
@@ -286,8 +415,43 @@ int main(int argc, char ** argv) {
                 throw std::invalid_argument("mcmc_hessian needs sampler = hessian");
             sampler = "hessian";
         }
-        if (sampler != "mcmc" && sampler != "minimize" && sampler != "hessian")
-            throw std::invalid_argument("sampler must be mcmc, minimize or hessian");
+        if (!importance_root.empty()) {
+            if (sampler != "mcmc" && sampler != "importance")
+                throw std::invalid_argument("importance_chains needs sampler = importance");
+            sampler = "importance";
+        }
+        if (sampler != "mcmc" && sampler != "minimize" && sampler != "hessian" && sampler != "importance" &&
+            sampler != "nested" && sampler != "ensemble" && sampler != "evaluate")
+            throw std::invalid_argument(
+                "sampler must be mcmc, minimize, hessian, importance, nested, ensemble or evaluate");
+        if (!ensemble_moves.empty()) { // name:weight,name:weight
+            eopt.moves.clear();
+            for (const auto & item : split(ensemble_moves)) {
+                const auto c = item.find(':');
+                const std::string name = trim(item.substr(0, c));
+                const double w = c == std::string::npos ? 1.0 : std::stod(item.substr(c + 1));
+                FML::MCMC::EnsembleMove m;
+                if (name == "stretch")
+                    m = FML::MCMC::EnsembleMove::Stretch;
+                else if (name == "walk")
+                    m = FML::MCMC::EnsembleMove::Walk;
+                else if (name == "de")
+                    m = FML::MCMC::EnsembleMove::DE;
+                else if (name == "snooker")
+                    m = FML::MCMC::EnsembleMove::DESnooker;
+                else if (name == "kde")
+                    m = FML::MCMC::EnsembleMove::KDE;
+                else
+                    throw std::invalid_argument("ensemble_moves: unknown move '" + name +
+                                                "' (stretch, walk, de, snooker, kde)");
+                eopt.moves.push_back({m, w});
+            }
+        }
+        if (sampler == "importance" && importance_root.empty())
+            throw std::invalid_argument("sampler = importance needs importance_chains = root of the chains");
+        if (sampler == "importance" && importance_root == opt.output_root)
+            throw std::invalid_argument(
+                "importance_chains and mcmc_output must differ (the input would be overwritten)");
         if (sampler == "hessian" && hessian_file.empty())
             throw std::invalid_argument("sampler = hessian needs mcmc_hessian = file");
         if ((!profile_spec.empty() || min_hessian) && sampler != "minimize")
@@ -319,13 +483,19 @@ int main(int argc, char ** argv) {
             for (double z : likes.back()->pk_redshifts())
                 if (std::find(topt.pk_z.begin(), topt.pk_z.end(), z) == topt.pk_z.end())
                     topt.pk_z.push_back(z);
+            topt.pk_theta = topt.pk_theta || likes.back()->needs_pk_theta();
+            topt.pk_k_max = std::max(topt.pk_k_max, likes.back()->pk_k_max());
             for (double z : likes.back()->pk_nl_redshifts())
                 if (std::find(topt.pk_nl_z.begin(), topt.pk_nl_z.end(), z) == topt.pk_nl_z.end())
                     topt.pk_nl_z.push_back(z);
         }
         topt.cmb = need_cmb; // without CMB likelihoods sigma8 and f sigma8 come from P(k) alone
-        if (!like_opts.empty() && std::find(like_names.begin(), like_names.end(), "cmb_mock") == like_names.end())
-            throw std::invalid_argument("cmb_mock_* options given without the cmb_mock likelihood");
+        for (const auto & [k, v] : like_opts) {
+            const bool desi = k.rfind("desi_fs_", 0) == 0;
+            const std::string needs = desi ? "desi_dr1_fs" : "cmb_mock";
+            if (std::none_of(like_names.begin(), like_names.end(), [&](const std::string & n) { return n.rfind(needs, 0) == 0; }))
+                throw std::invalid_argument(k + " given without the " + needs + " likelihood");
+        }
         for (const auto & [k, v] : base_kv) {
             if (nuisance_names.count(k))
                 fixed_nuisance[k] = std::stod(v);
@@ -523,16 +693,28 @@ int main(int argc, char ** argv) {
         for (const auto & p : params)
             x0.push_back(p.start);
         if (!covmat_file.empty()) {
-            std::vector<std::string> missing;
-            opt.initial_covmat = FML::MCMC::read_covmat(covmat_file, params, missing);
+            FML::MCMC::CovmatMatch match;
+            opt.initial_covmat =
+                FML::MCMC::read_covmat(covmat_file, params, match, SampledParameterMap::covmat_aliases());
             mopt.covmat = opt.initial_covmat;
             if (root) {
-                std::cout << "  initial proposal from " << covmat_file;
-                if (!missing.empty()) {
-                    std::cout << " (not in the file, diagonal:";
-                    for (const auto & m : missing)
-                        std::cout << " " << m;
+                std::cout << "  initial proposal from " << covmat_file << ": " << match.matched.size() << " of "
+                          << params.size() << " parameters";
+                if (!match.aliased.empty()) {
+                    std::cout << " (";
+                    for (size_t i = 0; i < match.aliased.size(); i++)
+                        std::cout << (i ? ", " : "") << match.aliased[i].first << " as " << match.aliased[i].second;
                     std::cout << ")";
+                }
+                if (!match.missing.empty()) {
+                    std::cout << "; not in the file (diagonal proposal^2):";
+                    for (const auto & m : match.missing)
+                        std::cout << " " << m;
+                }
+                if (!match.ignored.empty()) {
+                    std::cout << "; ignored (not sampled):";
+                    for (const auto & m : match.ignored)
+                        std::cout << " " << m;
                 }
                 std::cout << "\n";
             }
@@ -560,6 +742,55 @@ int main(int argc, char ** argv) {
         std::vector<double> steps;
         for (const auto & p : params)
             steps.push_back(p.proposal);
+
+        if (sampler == "evaluate") { // one point with timings (process 0)
+            if (root) {
+                const int repeats = 3;
+                Utils::Timer tt;
+                Cached c = evaluate(x0);
+                const double t_theory = tt.elapsed();
+                Theory & t = *c.theory;
+                for (const auto & [n, val] : fixed_nuisance)
+                    t.set_nuisance(n, val);
+                for (size_t i = n_slow; i < params.size(); i++)
+                    t.set_nuisance(params[i].name, x0[i]);
+                std::cout << "\nEvaluation at the start point\n  parameters:\n";
+                for (size_t i = 0; i < params.size(); i++)
+                    std::cout << "    " << std::left << std::setw(16) << params[i].name << std::setprecision(8) << x0[i]
+                              << (i >= n_slow ? "  (fast)" : "") << "\n";
+                std::cout << "  theory (slow parameters): " << std::setprecision(4) << t_theory << " s\n"
+                          << "  likelihoods (chi^2 = -2 ln L, seconds per call):\n";
+                double chi2 = 0.0;
+                for (const auto & L : likes) {
+                    Utils::Timer tl;
+                    double l = 0.0;
+                    for (int r = 0; r < repeats; r++)
+                        l = L->loglike(t);
+                    chi2 += -2.0 * l;
+                    std::cout << "    " << std::left << std::setw(26) << L->name() + " " << std::setprecision(8)
+                              << -2.0 * l << "   " << std::setprecision(3) << tl.elapsed() / repeats << " s\n";
+                }
+                const auto pt = post.evaluate(x0);
+                std::cout << "  total chi^2 = " << std::setprecision(10) << chi2
+                          << ", ln prior = " << post.log_prior(x0) << ", ln posterior = " << pt.logpost
+                          << "\n  derived:\n";
+                for (size_t i = 0; i < dn.size() && i < pt.derived.size(); i++)
+                    std::cout << "    " << std::left << std::setw(16) << dn[i] << std::setprecision(8) << pt.derived[i]
+                              << "\n";
+                if (post.n_blocks() > 1) {
+                    const auto sp = FML::MCMC::measure_block_speeds(post, x0);
+                    std::cout << "  speeds: " << std::setprecision(3) << sp[0] << " s per evaluation changing the slow "
+                              << "parameters, " << sp[1] << " s changing only the fast ones; mcmc_measure_speeds would "
+                              << "use "
+                              << std::max(
+                                     1,
+                                     int(std::lround(std::pow(sp[0] / std::max(sp[1], 1e-300), opt.oversample_power))))
+                              << " fast updates per step\n";
+                }
+            }
+            Parallel::barrier();
+            return 0;
+        }
 
         if (sampler == "hessian") { // covariance from the Hessian at the start point
             Minimizer mz(post, mopt);
@@ -634,6 +865,90 @@ int main(int argc, char ** argv) {
             return 0;
         }
 
+        if (sampler == "ensemble") {
+            eopt.seed = opt.seed;
+            eopt.threads = opt.threads;
+            eopt.output_root = opt.output_root;
+            eopt.resume = opt.resume;
+            eopt.checkpoint = opt.checkpoint;
+            eopt.verbose = opt.verbose;
+            eopt.max_steps = opt.max_steps;
+            eopt.initial_covmat = opt.initial_covmat;
+            const auto res = FML::MCMC::run_ensemble(post, eopt);
+            if (root) {
+                const auto m = res.posterior.mean(), sd = res.posterior.stddev();
+                std::cout << "\n";
+                for (size_t i = 0; i < res.posterior.columns.size(); i++)
+                    std::cout << "  " << std::left << std::setw(14) << res.posterior.columns[i].name
+                              << std::setprecision(6) << " = " << std::setw(11) << m[i] << " +- " << sd[i] << "\n";
+                std::cout << "Chain written to " << opt.output_root << "_1.txt (GetDist format)\n";
+            }
+            return 0;
+        }
+
+        if (sampler == "nested") {
+            nopt.seed = opt.seed;
+            nopt.threads = opt.threads;
+            nopt.output_root = opt.output_root;
+            nopt.resume = opt.resume;
+            nopt.checkpoint = opt.checkpoint;
+            nopt.verbose = opt.verbose;
+            const auto res = FML::MCMC::run_nested(post, nopt);
+            if (root) {
+                const auto m = res.posterior.mean(), sd = res.posterior.stddev();
+                std::cout << "\nln Z = " << std::setprecision(8) << res.logZ << " +- " << std::setprecision(3)
+                          << res.logZ_err << " (information " << res.information << " nats)\n";
+                if (res.n_clusters > 1) {
+                    std::cout << res.n_clusters << " modes (clusters), local ln Z:";
+                    for (size_t c = 0; c < res.cluster_logZ.size(); c++)
+                        std::cout << " " << std::setprecision(6) << res.cluster_logZ[c] << " +- "
+                                  << std::setprecision(3) << res.cluster_logZ_err[c];
+                    std::cout << "\n";
+                }
+                for (size_t i = 0; i < res.posterior.columns.size(); i++)
+                    std::cout << "  " << std::left << std::setw(14) << res.posterior.columns[i].name
+                              << std::setprecision(6) << " = " << std::setw(11) << m[i] << " +- " << sd[i] << "\n";
+                std::cout << "Posterior written to " << opt.output_root << "_1.txt, evidence to " << opt.output_root
+                          << ".evidence.txt\n";
+            }
+            return 0;
+        }
+
+        if (sampler == "importance") {
+            const auto in = FML::MCMC::read_chains(importance_root, importance_read);
+            if (root)
+                std::cout << "Importance reweighting of " << importance_root << "_*.txt: " << in.n_chains()
+                          << " chains, " << in.n_rows() << " distinct samples\n"
+                          << std::flush;
+            FML::MCMC::ImportanceOptions iopt;
+            iopt.threads = opt.threads;
+            iopt.keep_old_derived = importance_keep_derived;
+            iopt.verbose = opt.verbose;
+            iopt.progress_every = need_cmb ? 20 : 0;
+            const auto res = FML::MCMC::importance_reweight(in, post, iopt);
+            if (root) {
+                FML::MCMC::write_chains(opt.output_root, res.chains);
+                std::vector<std::string> header = {"importance reweighting of " + importance_root};
+                std::istringstream rep(FML::MCMC::importance_report(res));
+                for (std::string line; std::getline(rep, line);)
+                    header.push_back(line.substr(line.find_first_not_of(' ')));
+                FML::MCMC::write_chain_summary(opt.output_root, res.chains, header);
+                const auto m = res.chains.mean(), sd = res.chains.stddev();
+                std::cout << "\n";
+                for (size_t i = 0; i < res.chains.columns.size(); i++)
+                    std::cout << "  " << std::left << std::setw(14) << res.chains.columns[i].name
+                              << std::setprecision(6) << " = " << std::setw(11) << m[i] << " +- " << sd[i] << "\n";
+                std::cout << "Reweighted chains written to " << opt.output_root << "_*.txt (GetDist format)\n";
+            }
+            return 0;
+        }
+
+        if (opt.hessian_covmat) { // the minimizer and Hessian run inside Sampler::run
+            opt.hessian_minimizer = mopt;
+            if (!minimize_starts_set)
+                opt.hessian_minimizer.starts = 1;
+            opt.initial_covmat.clear(); // mcmc_covmat (in mopt.covmat) only whitens the minimizer
+        }
         Sampler mc(post, opt);
         mc.run();
         if (root) {

@@ -110,12 +110,21 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             }
             const double h = .5 * config_.kernel_width;
             const int start = int(std::floor(u - h)) + 1;
+            const double width = config_.kernel_width;
             for (int j = 0; j <= config_.kernel_width; ++j) {
                 const int node = start + j;
                 const double z = (node - u) / h;
                 t.node[j] = ((node % n) + n) % n;
-                t.w[j] = kernel(z);
-                t.dw[j] = derivatives ? -kernel_derivative(z) / h : 0.;
+                // kernel()/kernel_derivative() with one shared sqrt/exp (identical values).
+                const double r = 1 - z * z;
+                if (r <= 0) {
+                    t.w[j] = 0;
+                    t.dw[j] = derivatives ? -0. / h : 0.;
+                    continue;
+                }
+                const double root = std::sqrt(r), e = std::exp(2.3 * width * (root - 1));
+                t.w[j] = r * e;
+                t.dw[j] = derivatives ? -(-z * e * (2 + 2.3 * width * root)) / h : 0.;
             }
         }
 
@@ -164,22 +173,6 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                 taps((double(pos[c]) / n + shift) * config_.density_mesh, t[c], derivatives);
             }
         }
-        template <class Visit>
-        void stencil(size_t q, const Workspace & w, Visit visit, bool derivatives = false) const {
-            Taps t[3];
-            particle_taps(q, w, t, derivatives);
-            const size_t n = config_.density_mesh;
-            for (int a = 0; a < stencil_width(); ++a)
-                for (int b = 0; b < stencil_width(); ++b)
-                    for (int c = 0; c < stencil_width(); ++c) {
-                        const std::uint64_t node = (std::uint64_t(t[0].node[a]) * n + t[1].node[b]) * n + t[2].node[c];
-                        visit(node,
-                              t[0].w[a] * t[1].w[b] * t[2].w[c],
-                              t[0].dw[a] * t[1].w[b] * t[2].w[c],
-                              t[0].w[a] * t[1].dw[b] * t[2].w[c],
-                              t[0].w[a] * t[1].w[b] * t[2].dw[c]);
-                    }
-        }
         template <class Kernel>
         Field field(const Modes & modes, Workspace & w, Kernel kernel) const {
             Modes coeff(modes.size());
@@ -223,11 +216,24 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         }
         void deposit(Workspace & w, Modes & result, bool observed) const {
             const double fill = std::pow(double(config_.density_mesh), 3) / layout().global_cells;
-            w.assignment.deposit(w.density, [&](auto add) {
-                for (size_t q = 0; q < cells(); ++q)
-                    stencil(q, w, [&](auto node, double weight, double, double, double) {
-                        add(node, fill * w.weight[q] * weight);
-                    });
+            // Row-wise over z with the tensor-product weight factored: one product per node.
+            w.assignment.deposit(w.density, [&](auto & add) {
+                const int width = stencil_width();
+                Taps t[3];
+                double values[16];
+                for (size_t q = 0; q < cells(); ++q) {
+                    particle_taps(q, w, t, false);
+                    const double mass = fill * w.weight[q];
+                    for (int a = 0; a < width; ++a) {
+                        const double wa = mass * t[0].w[a];
+                        for (int b = 0; b < width; ++b) {
+                            const double wab = wa * t[1].w[b];
+                            for (int c = 0; c < width; ++c)
+                                values[c] = wab * t[2].w[c];
+                            add.row(t[0].node[a], t[1].node[b], t[2].node, values, width);
+                        }
+                    }
+                }
             });
             w.density.fftw_r2c();
             w.down.apply(w.density, w.base.grid);
@@ -249,7 +255,7 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                              Spectrum spectrum,
                              FourierResponse response = {},
                              std::vector<Parameter> priors = {},
-                             const FML::Domain & domain = FML::domain)
+                             const FML::Domain & domain = FML::default_particle_domain)
             : config_(c),
               linear_(linear_config(c), std::move(spectrum), std::move(response), linear_priors(priors), domain) {
             linear_.controls({double(c.evolution), double(c.density_mesh), double(c.kernel_width),
@@ -357,7 +363,7 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         const auto & parameters() const { return parameters_; }
         const std::vector<FieldLevelBAO::Mode> & modes() const { return linear_.modes(); }
         const auto & response() const { return linear_.response(); }
-        Model::Layout layout() const { return linear_.layout(); }
+        FieldLayout layout() const { return linear_.layout(); }
         size_t cells() const { return linear_.cells(); }
         double volume() const { return linear_.volume(); }
         double sum(double x) const { return linear_.sum(x); }
@@ -472,15 +478,44 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             for (auto & v : xbar)
                 v.assign(cells(), 0);
             Field wbar(cells(), 0);
-            for (size_t q = 0; q < cells(); ++q)
-                stencil(q, w, [&](auto node, double weight, double dx, double dy, double dz) {
-                    const double bar = fill * w.assignment.at(reversed, node);
-                    wbar[q] += bar * weight;
-                    const double factor = bar * w.weight[q] * config_.density_mesh;
-                    xbar[0][q] += factor * dx;
-                    xbar[1][q] += factor * dy;
-                    xbar[2][q] += factor * dz;
-                }, true);
+            {
+                const int width = stencil_width();
+                const std::uint64_t n = config_.density_mesh;
+                Taps t[3];
+                const double scale = config_.density_mesh;
+                for (size_t q = 0; q < cells(); ++q) {
+                    particle_taps(q, w, t, true);
+                    // Separable sums of the tensor-product stencil: W = sum v w0 w1 w2 and the
+                    // three gradients (one axis differentiated each), two products per node.
+                    double W = 0, X = 0, Y = 0, Z = 0;
+                    for (int a = 0; a < width; ++a) {
+                        double b00 = 0, b10 = 0, b01 = 0;
+                        for (int b = 0; b < width; ++b) {
+                            const double * row = w.assignment.row(reversed, t[0].node[a], t[1].node[b]);
+                            const std::uint64_t key = (std::uint64_t(t[0].node[a]) * n + t[1].node[b]) * n;
+                            double r0 = 0, r1 = 0;
+                            for (int c = 0; c < width; ++c) {
+                                const double value =
+                                    row ? row[t[2].node[c]] : w.assignment.at(reversed, key + t[2].node[c]);
+                                r0 += value * t[2].w[c];
+                                r1 += value * t[2].dw[c];
+                            }
+                            b00 += t[1].w[b] * r0;
+                            b10 += t[1].dw[b] * r0;
+                            b01 += t[1].w[b] * r1;
+                        }
+                        W += t[0].w[a] * b00;
+                        X += t[0].dw[a] * b00;
+                        Y += t[0].w[a] * b10;
+                        Z += t[0].w[a] * b01;
+                    }
+                    const double factor = fill * w.weight[q] * scale;
+                    wbar[q] = fill * W;
+                    xbar[0][q] = factor * X;
+                    xbar[1][q] = factor * Y;
+                    xbar[2][q] = factor * Z;
+                }
+            }
             Modes Q(modes().size(), 0);
             for (int c = 0; c < 3; ++c)
                 add_adjoint(xbar[c], w, Q, [&](const auto & m) {
@@ -546,13 +581,20 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             require(in_support(p), "[Distributed LPT] Invalid metric parameters");
             return linear_.apply_field_metric(s, base_parameters(p), w.base, exponent);
         }
+        Field apply_field_metric(const Field & s, const std::vector<double> & p, Workspace & w, double exponent,
+                                 double log_noise_power) const {
+            validate_state(s, p);
+            check(w);
+            require(in_support(p), "[Distributed LPT] Invalid metric parameters");
+            return linear_.apply_field_metric(s, base_parameters(p), w.base, exponent, log_noise_power);
+        }
         // Physical real-space outputs, independent of tracer bias, observation response and RSD.
         // velocity_factor=a H f L; Lagrangian displacement samples are in box units.
-        Model::Reconstruction
+        Reconstruction
         reconstruct(const Field & s, const std::vector<double> & p, Workspace & w, double velocity_factor) const {
             require(std::isfinite(velocity_factor), "[Distributed LPT] Invalid velocity factor");
             controls({velocity_factor});
-            Model::Reconstruction result;
+            Reconstruction result;
             result.tracer = predict(s, p, w);
             w.valid = false; // Subsequent scratch/deposition uses real-space, unbiased particles.
             Modes dk(modes().size());
@@ -609,33 +651,10 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
     };
     using DistributedLPTModel = DistributedLPTModelT<>;
     template <class Grid>
-    struct Execution<DistributedLPTModelT<Grid>> {
-        using DistributedLPTModelT = FRAMEWORK::DistributedLPTModelT<Grid>;
-        static void validate(const DistributedLPTModelT & m, const Field & s, const std::vector<double> & p) {
-            m.validate_state(s, p);
-        }
-        static double sum(const DistributedLPTModelT & m, double x) { return m.sum(x); }
-        static double maximum(const DistributedLPTModelT & m, double x) { return m.maximum(x); }
-        static void map_controls(const DistributedLPTModelT & m, bool vary, int iterations, double tolerance) {
-            m.controls({double(vary), double(iterations), tolerance});
-        }
-        static void hmc_controls(const DistributedLPTModelT & m, bool vary, const FML::MCMC::HMCOptions & o) {
-            m.controls({double(vary),
-                        double(o.warmup),
-                        double(o.samples),
-                        double(o.n_leapfrog),
-                        double(o.jitter),
-                        o.step_size,
-                        double(o.adapt_step_size),
-                        o.target_acceptance,
-                        double(o.adapt_mass),
-                        o.divergence_threshold,
-                        double(o.seed >> 32),
-                        double(o.seed & 0xffffffffu),
-                        double(o.verbose_every)});
-        }
+    struct Execution<DistributedLPTModelT<Grid>> : DETAIL::DistributedExecution<DistributedLPTModelT<Grid>> {
+        using Forward = DistributedLPTModelT<Grid>;
         template <class Likelihood>
-        static Likelihood likelihood(const DistributedLPTModelT & m, Modes data) {
+        static Likelihood likelihood(const Forward & m, Modes data) {
             if constexpr (std::is_same_v<Likelihood, GaussianFieldLikelihood>)
                 return {m.modes(),
                         m.configuration().likelihood_cutoff,
@@ -645,10 +664,17 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             else
                 return {m.modes(), m.configuration().likelihood_cutoff, m.volume(), std::move(data)};
         }
-        static FML::MCMC::HMCExecution hmc(const DistributedLPTModelT & m) { return m.hmc_execution(); }
+        static FML::MCMC::HMCExecution hmc(const Forward & m) { return m.hmc_execution(); }
     };
+    template <class Grid>
+    struct NoiseAwareFieldMetric<DistributedLPTModelT<Grid>> : std::true_type {};
+    template <class Grid>
+    struct PosteriorFieldMetric<DistributedLPTModelT<Grid>, GaussianFieldLikelihood>
+        : DETAIL::ExplicitNoiseFieldMetric<DistributedLPTModelT<Grid>> {};
     template <class Grid>
     using DistributedLPTPosteriorT = BasicPosterior<DistributedLPTModelT<Grid>>;
     using DistributedLPTPosterior = DistributedLPTPosteriorT<FML::GRID::FFTWGrid<3>>;
 } // namespace FML::FIELDLEVEL::FRAMEWORK
+// The serial Model front end needs the complete distributed models above.
+#include <FML/FieldLevel/SerialModel.h>
 #endif

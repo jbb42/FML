@@ -14,7 +14,8 @@ a spherical hole of radius 15 Mpc/h (a void). Checks:
     scipy) the same halos as the independent implementation in FriendsOfFriends/tests/make_rfof_reference.py;
   - baryonification: the hosts are blobs, the corrected snapshot has the same particles (IDs, velocities, masses)
     and only moved positions near the hosts;
-  - the largest void (voxel and spherical finders, and ZOBOV with CGAL) is the hole;
+  - the largest void (voxel, spherical and ZOBOV finders) is the hole; with CGAL, ZOBOV and the DTFE on CGAL's
+    tessellation equal the native (default) ones;
   - with an HDF5 build (and h5py): the same snapshot in HDF5 with per-particle masses gives the same results;
   - errors stop every task with a clear message (no hang): old parameter names, a missing snapshot.
 Requires numpy (and h5py for the HDF5 check).
@@ -138,7 +139,7 @@ def hybrid_bias_check(r, tasks):
                 return
             res[(key, n)] = table(workdir / name / 'hybridbias_z0.000.txt')
     for key in runs:
-        check(all(same(res[(key, tasks[0])], res[(key, n)], 1e-5) for n in tasks),
+        check(all(same(res[(key, tasks[0])], res[(key, n)], max(1e-5, ROUNDOFF)) for n in tasks),
               f'hybrid bias {key}: the same spectra on {tasks} tasks')
     c, a0, a2 = res[('C', tasks[0])], res[('A', tasks[0])], res[('A2lpt', tasks[0])]
     # Normalized differences |dP_ab| / sqrt(P_aa P_bb)
@@ -199,9 +200,19 @@ def table(path):
     return np.loadtxt(path, ndmin=2)
 
 
-def same(a, b, rtol=1e-6):
+# Relative tolerance of results that differ only by round-off (another number of tasks, read mode or input format):
+# set by --precision (float: the analyzer was built with SINGLE_PRECISION_FFTW)
+ROUNDOFF = 1e-6
+# With float grids also an absolute tolerance of ROUNDOFF x the largest value for the images (pixels near zero), and
+# no comparison of the watershed void catalogs (ties in the float density change the segmentation)
+SINGLE_PRECISION = False
+# The largest void must be centred within this distance (Mpc/h) of the hole (float grids move the watershed void a bit)
+HOLE_OFFSET = 3.0
+
+
+def same(a, b, rtol=1e-6, atol=1e-30):
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
-    return a.shape == b.shape and np.all(np.abs(a - b) <= rtol * (np.abs(a) + np.abs(b)) + 1e-30)
+    return a.shape == b.shape and np.all(np.abs(a - b) <= rtol * (np.abs(a) + np.abs(b)) + atol)
 
 
 def same_voids(a, b):
@@ -209,7 +220,7 @@ def same_voids(a, b):
     threads or the per-particle masses of HDF5 input) only to 0.01 Mpc/h, and not the density ratio column 8
     (min/max density: ill conditioned when the minimum is ~0)"""
     exact = [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 15, 16, 17]
-    return a.shape == b.shape and same(a[:, exact], b[:, exact], 1e-6) and \
+    return a.shape == b.shape and same(a[:, exact], b[:, exact], ROUNDOFF) and \
         np.all(np.abs(a[:, 12:15] - b[:, 12:15]) < 0.01)
 
 
@@ -245,7 +256,12 @@ def main():
     ap.add_argument('--mpirun', default='mpirun')
     ap.add_argument('--np', default='1 2 4')
     ap.add_argument('--workdir', default='check_snapshot_analyzer_output')
+    ap.add_argument('--precision', choices=['double', 'float'], default='double',
+                    help='float if the analyzer was built with SINGLE_PRECISION_FFTW (looser round-off tolerances)')
     args = ap.parse_args()
+    if args.precision == 'float':
+        global ROUNDOFF, HOLE_OFFSET, SINGLE_PRECISION
+        ROUNDOFF, HOLE_OFFSET, SINGLE_PRECISION = 1e-4, 4.0, True
     exe = str(Path(args.exe).resolve())
     workdir = Path(args.workdir).resolve()
     shutil.rmtree(workdir, ignore_errors=True)
@@ -259,7 +275,7 @@ def main():
 
     # What the build supports
     probe = {'snapshot_input': 'snap', 'output_folder': 'probe', 'pofk': False}
-    code, out = r.run('probe_cgal', {**probe, 'dtfe': True})
+    code, out = r.run('probe_cgal', {**probe, 'dtfe': True, 'dtfe_nmesh': 8, 'dtfe_tessellation': 'cgal'})
     have_cgal = 'USE_CGAL=true build' not in out
     code, out = r.run('probe_hdf5', {**probe, 'pofk': True, 'snapshot_format': 'gadget_hdf5'})
     have_hdf5 = 'USE_HDF5=true build' not in out
@@ -276,18 +292,17 @@ def main():
         'fof': True, 'fof_so_definitions': ['200m', '200c', 'vir'], 'fof_buffer_length_mpch': 5.0,
         'baryonification': True, 'baryonification_output_particles': True, 'baryonification_baryon_fraction': 0.16,
         'baryonification_fof_buffer_mpch': 5.0, 'baryonification_max_radius_over_r200': SUPPORT,
-        'voids': True, 'spherical_voids': True, 'void_nmesh': 64,
+        'voids': True, 'spherical_voids': True, 'void_nmesh': 64, 'zobov_voids': True,
+        'dtfe': True, 'dtfe_nmesh': 32, 'dtfe_buffer_fraction': 1.0,
         'images': True, 'images_fields': ['density', 'velocity_divergence'], 'images_nmesh': 32,
         'images_slab_thickness': 1.0, 'images_npy': True,
     }
-    if have_cgal:
-        base.update({'zobov_voids': True, 'dtfe': True, 'dtfe_nmesh': 32, 'dtfe_buffer_fraction': 1.0})
     files = ['pofk_z0.000.txt', 'pofk_multipole_z0.000.txt', 'bispectrum_z0.000.txt', 'cosmicweb_z0.000.txt',
              'minkowski_z0.000.txt', 'halos_z0.000.txt', 'massfunc_z0.000.txt',
              'massfunc_so200m_z0.000.txt', 'massfunc_so200c_z0.000.txt', 'massfunc_sovir_z0.000.txt',
              'baryonification_z0.000.txt', 'pofk_baryonified_z0.000.txt', 'voids_z0.000.txt',
              'voids_spherical_z0.000.txt', 'image_density_z0.000.png', 'image_density_z0.000.npy',
-             'image_velocity_divergence_z0.000.png'] + (['voids_zobov_z0.000.txt', 'dtfe_spectra_z0.000.txt'] if have_cgal else [])
+             'image_velocity_divergence_z0.000.png', 'voids_zobov_z0.000.txt', 'dtfe_spectra_z0.000.txt']
 
     runs = [(n, 'files_per_task') for n in tasks] + [(max(tasks), 'all_tasks')]
     results = {}
@@ -317,11 +332,16 @@ def main():
             continue
         for f in ['pofk_z0.000.txt', 'pofk_multipole_z0.000.txt', 'bispectrum_z0.000.txt', 'cosmicweb_z0.000.txt',
                   'minkowski_z0.000.txt', 'pofk_baryonified_z0.000.txt', 'baryonification_z0.000.txt']:
-            check(same(sorted_rows(ref / f), sorted_rows(d / f), 1e-6), f'{name}: {f} as {ref_name}')
+            check(same(sorted_rows(ref / f), sorted_rows(d / f), ROUNDOFF), f'{name}: {f} as {ref_name}')
         for f in ['image_density_z0.000.npy', 'image_velocity_divergence_z0.000.npy']:
-            check(same(np.load(ref / f), np.load(d / f), 1e-6), f'{name}: {f} as {ref_name}')
+            a, b = np.load(ref / f), np.load(d / f)
+            atol = ROUNDOFF * np.abs(a).max() if SINGLE_PRECISION else 1e-30
+            check(same(a, b, ROUNDOFF, atol), f'{name}: {f} as {ref_name}')
         # Voids: the same voids (see same_voids)
         for f in ['voids_z0.000.txt', 'voids_spherical_z0.000.txt']:
+            if SINGLE_PRECISION and f == 'voids_z0.000.txt':
+                print(f'[SKIP] {name}: {f} as {ref_name} (the watershed segmentation changes with float round-off)')
+                continue
             check(same_voids(table(ref / f), table(d / f)), f'{name}: {f} as {ref_name}')
         halos_a, halos_b = sorted_rows(ref / 'halos_z0.000.txt'), sorted_rows(d / 'halos_z0.000.txt')
         big_a, big_b = halos_a[halos_a[:, 0] > 1000], halos_b[halos_b[:, 0] > 1000]
@@ -400,16 +420,28 @@ def main():
           f'baryonified snapshot: {moved.sum()} particles moved, all within the support of a host')
 
     # Voids: the largest is the hole
-    for f, rtol in [('voids_z0.000.txt', 0.5), ('voids_spherical_z0.000.txt', 0.3)] + \
-            ([('voids_zobov_z0.000.txt', 0.5)] if have_cgal else []):
+    for f, rtol in [('voids_z0.000.txt', 0.5), ('voids_spherical_z0.000.txt', 0.3), ('voids_zobov_z0.000.txt', 0.5)]:
         v = table(ref / f)
         v = v[np.argmax(v[:, 4])]
         d = np.linalg.norm((v[1:4] - np.array(HOLE_CENTER) + BOX / 2) % BOX - BOX / 2)
-        check(d < 3.0 and abs(v[4] / HOLE_RADIUS - 1) < rtol,
+        check(d < HOLE_OFFSET and abs(v[4] / HOLE_RADIUS - 1) < rtol,
               f'{f}: the largest void is the hole (offset {d:.2f}, R = {v[4]:.2f} Mpc/h)')
+    text = (ref / 'dtfe_spectra_z0.000.txt').read_text()
+    check('nan' not in text.lower(), 'DTFE spectra are finite')
+
+    # CGAL builds: ZOBOV and the DTFE on CGAL's tessellation give the same results as on the native one (the default)
     if have_cgal:
-        text = (ref / 'dtfe_spectra_z0.000.txt').read_text()
-        check('nan' not in text.lower(), 'DTFE spectra are finite')
+        n = max(tasks)
+        # (CGAL's tessellation with MPI needs a wide enough buffer: with the default 0.5 on 4 tasks 190 cells are
+        # unreliable and ZOBOV finds 2109 voids instead of 2107; the native tessellation needs no buffer)
+        code, out = r.run('cgal', {**base, 'zobov_tessellation': 'cgal', 'dtfe_tessellation': 'cgal',
+                                   'zobov_buffer_fraction': 1.0, 'output_folder': 'cgal'}, n)
+        if check(code == 0, f'CGAL tessellation runs ({code})'):
+            ref_n = results.get(f'np{n}_files_per_task', ref)
+            check(same_voids(table(ref_n / 'voids_zobov_z0.000.txt'), table(workdir / 'cgal' / 'voids_zobov_z0.000.txt')),
+                  'ZOBOV: the same voids on the CGAL and the native tessellation')
+            check(same(table(ref_n / 'dtfe_spectra_z0.000.txt'), table(workdir / 'cgal' / 'dtfe_spectra_z0.000.txt'), 1e-6),
+                  'DTFE: the same spectra on the CGAL and the native tessellation')
 
     # HDF5 input with per-particle masses: the same results as the binary snapshot
     if have_hdf5:

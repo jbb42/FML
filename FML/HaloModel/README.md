@@ -97,10 +97,16 @@ double R = hm.reaction(k);                             // P_NL = R P_NL,pseudo
 
 The real halos collapse in the target background with the fifth force (mass and environment dependent); delta_c(M)
 is extrapolated with the LCDM growth and nu = delta_c / sigma uses the LCDM cold spectrum, as in ReACT. The pseudo
-halos are GR halos of the target P(k) in an LCDM background. `ReactionTable` tabulates R(z, k) for the solver
+halos are GR halos of the target P(k) in an LCDM background. For coupled dark matter (coupled quintessence, the
+Fading Dark Sector) `Cosmology::OmegaCBofx`, `muofx` and `frictionofx` give the clustering density, G_eff/G and the
+drag of the real collapses, and `target_linear = true` takes nu from the target P_cb with delta_c extrapolated by the
+model's own (scale-independent) growth. `fifth_force_mass_independent = true` (an unscreened fifth force) does one
+collapse per redshift instead of one per mass (the same result, `tests/test_halomodel_reaction`). `ReactionTable` tabulates R(z, k) for the solver
 (`nonlinear = react`, `Cosmology/Spectra/PowerSpectrumReACT.cpp`). The one-loop P(k0) for k* comes from
 `PerturbationTheory/MGOneLoop.h` (kernels solved in time with the model's mu, gamma2, gamma3; all redshifts in one
-call, ~1 s). About 1 s per redshift for f(R) (30 collapses), 0.1 s for GR or dark energy.
+call, ~1 s). About 1 s per redshift for f(R) (30 collapses), 0.1 s for GR or dark energy. The solver computes the
+redshifts of the reaction table in parallel (OpenMP, one redshift per thread), and `HMcode2020` does the same for its
+P_NL/P_L table: the linear-spectrum callbacks given to `HMcode2020` must therefore be thread safe.
 
 ## Validation
 
@@ -122,6 +128,6 @@ call, ~1 s). About 1 s per redshift for f(R) (30 collapses), 0.1 s for GR or dar
 
 ## References
 
-Sheth & Tormen (1999); Bullock et al. (2001); Cooray & Sheth (2002); Dolag et al. (2004);
+[Navarro, Frenk & White (1997), the NFW profile](https://arxiv.org/abs/astro-ph/9611107); Sheth & Tormen (1999); Bullock et al. (2001); Cooray & Sheth (2002); Dolag et al. (2004);
 [Mead et al. (2015)](https://arxiv.org/abs/1505.07833); [Mead et al. (2016)](https://arxiv.org/abs/1602.02154);
 [Mead (2017)](https://arxiv.org/abs/1606.05345); [Mead et al. (2021), HMcode-2020](https://arxiv.org/abs/2009.01858).

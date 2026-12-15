@@ -68,7 +68,7 @@ namespace {
             }
         std::vector<Particle> local;
         for (auto & p : all)
-            if (p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain)
+            if (FML::default_particle_domain.contains(FML::ThisTask, p.pos))
                 local.push_back(p);
         return local;
     }
@@ -229,7 +229,7 @@ int main() {
                 }
         std::vector<IDParticle> ic;
         for (auto & p : all)
-            if (p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain)
+            if (FML::default_particle_domain.contains(FML::ThisTask, p.pos))
                 ic.push_back(p);
         for (bool correct : {false, true}) {
             std::vector<AN::detail::IdLattice> id_lattice;
@@ -405,7 +405,7 @@ int main() {
         AN::redistribute_particles(mp);
         bool owned = true;
         for (size_t i = 0; i < mp.get_npart(); i++)
-            owned = owned and mp[i].pos[0] >= FML::xmin_domain and mp[i].pos[0] < FML::xmax_domain;
+            owned = owned and FML::default_particle_domain.contains(FML::ThisTask, mp[i].pos);
         size_t n = mp.get_npart();
         FML::SumOverTasks(&n);
         check(n == ntotal, "redistribution keeps every particle");
@@ -438,7 +438,7 @@ int main() {
         const auto after = AN::measure_power_spectrum<3>(mp.get_particles_ptr(), mp.get_npart(), mp.get_npart_total(), ps, context);
         bool owned = true;
         for (size_t i = 0; i < mp.get_npart(); i++)
-            owned = owned and mp[i].pos[0] >= FML::xmin_domain and mp[i].pos[0] < FML::xmax_domain;
+            owned = owned and FML::default_particle_domain.contains(FML::ThisTask, mp[i].pos);
         check(mp.get_npart_total() == size_t(ntot), "baryonification keeps every particle");
         check(owned, "baryonification: every particle is on the task owning its new position");
         check(result.hosts.size() == 2, "baryonification: two hosts (" + num(result.hosts.size()) + ")");
@@ -466,7 +466,7 @@ int main() {
                 r2 += (p.pos[d] - 0.5) * (p.pos[d] - 0.5);
             if (r2 < 0.15 * 0.15)
                 continue;
-            if (p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain)
+            if (FML::default_particle_domain.contains(FML::ThisTask, p.pos))
                 local.push_back(p);
         }
         AN::VoidSettings vs;
@@ -498,31 +498,48 @@ int main() {
         auto bad = vs;
         bad.merging = "sometimes";
         check(FML::TESTS::throws<std::runtime_error>([&] { bad.validate(); }), "invalid void settings are rejected");
-#ifdef USE_CGAL
         AN::ZobovSettings zs;
+        zs.tessellation = "native";
         const auto zobov = AN::find_zobov_voids(local.data(), local.size(), zs, vs);
         check(not zobov.empty() and distance_to_hole(zobov[largest(zobov)]) < 0.05,
-              "ZOBOV: the largest void is the hole");
+              "ZOBOV (native tessellation): the largest void is the hole");
+        auto bad_zobov = zs;
+        bad_zobov.tessellation = "voronoi";
+        check(FML::TESTS::throws<std::runtime_error>([&] { bad_zobov.validate(); }),
+              "an unknown ZOBOV tessellation is rejected");
+#ifdef USE_CGAL
+        zs.tessellation = "cgal";
+        const auto zobov_cgal = AN::find_zobov_voids(local.data(), local.size(), zs, vs);
+        check(zobov_cgal.size() == zobov.size() and distance_to_hole(zobov_cgal[largest(zobov_cgal)]) < 0.05,
+              "ZOBOV (CGAL tessellation): the largest void is the hole, as many voids as with the native one");
+#endif
         // DTFE of a uniform distribution with a uniform velocity: density ~1 on average, velocity in km/s
         for (auto & p : local)
             p.vel[0] = 10.0, p.vel[1] = p.vel[2] = 0.0;
-        AN::DTFESettings ds;
-        ds.nmesh = 16;
-        ds.buffer_fraction = 1.0; // the tetrahedra across the hole need particles beyond half a slab with 4 tasks
         auto context = make_context(100.0, 1.0);
         context.velocity_to_kms = 2.0;
-        const auto fields = AN::compute_dtfe_fields(local.data(), local.size(), ds, context);
-        double vmean = 0.0, cells = 0.0;
-        for (int ix = 0; ix < fields.density.get_local_nx(); ix++)
-            for (int iy = 0; iy < 16; iy++)
-                for (int iz = 0; iz < 16; iz++) {
-                    vmean += fields.velocity.velocity[0].get_real({ix, iy, iz});
-                    cells += 1.0;
-                }
-        FML::SumOverTasks(&vmean);
-        FML::SumOverTasks(&cells);
-        check(std::abs(vmean / cells - 20.0) < 1e-6, "DTFE velocity in km/s (" + num(vmean / cells) + ")");
+        std::vector<std::string> tessellations{"native"};
+#ifdef USE_CGAL
+        tessellations.push_back("cgal");
 #endif
+        for (const auto & tess : tessellations) {
+            AN::DTFESettings ds;
+            ds.tessellation = tess;
+            ds.nmesh = 16;
+            ds.buffer_fraction = 1.0; // cgal: the tetrahedra across the hole need particles beyond half a slab
+            const auto fields = AN::compute_dtfe_fields(local.data(), local.size(), ds, context);
+            double vmean = 0.0, cells = 0.0;
+            for (int ix = 0; ix < fields.density.get_local_nx(); ix++)
+                for (int iy = 0; iy < 16; iy++)
+                    for (int iz = 0; iz < 16; iz++) {
+                        vmean += fields.velocity.velocity[0].get_real({ix, iy, iz});
+                        cells += 1.0;
+                    }
+            FML::SumOverTasks(&vmean);
+            FML::SumOverTasks(&cells);
+            check(std::abs(vmean / cells - 20.0) < 1e-6,
+                  "DTFE (" + tess + " tessellation) velocity in km/s (" + num(vmean / cells) + ")");
+        }
     }
 
     //=========================================================================
@@ -863,7 +880,8 @@ int main() {
             for (int j = 0; j < n; j++)
                 for (int k = 0; k < n; k++) {
                     const double x = double(i) / n, y = double(j) / n, z = double(k) / n;
-                    if (x < FML::xmin_domain or x >= FML::xmax_domain)
+                    if (x < FML::default_particle_domain.x_min(FML::ThisTask) or
+                        x >= FML::default_particle_domain.x_max(FML::ThisTask))
                         continue;
                     lattice.push_back({{x, y, z}, {A * std::sin(2 * M_PI * x), B * std::cos(4 * M_PI * y), 0.0}, 1.0});
                 }
@@ -882,7 +900,7 @@ int main() {
                     -2 * M_PI * A * std::cos(2 * M_PI * x) + 4 * M_PI * B * std::sin(4 * M_PI * y);
                 maxerr = std::max(maxerr, std::abs(theta(ix, iy) - expected));
             }
-        check_local(maxerr < 1e-9 * 4 * M_PI * B,
+        check_local(maxerr < FML::TESTS::grid_tol(1e-9, 1e-5) * 4 * M_PI * B,
                     "images: the velocity divergence of a sine velocity field (max error " + num(maxerr) + ")");
         // TSC (extra slices on both sides): the weights 1/8, 3/4, 1/8 of the lattice points smooth v by the window
         // 3/4 + cos(k / 32) / 4 of each mode
@@ -898,7 +916,7 @@ int main() {
                     -2 * M_PI * A * w1 * std::cos(2 * M_PI * x) + 4 * M_PI * B * w2 * std::sin(4 * M_PI * y);
                 maxerr = std::max(maxerr, std::abs(theta_tsc(ix, iy) - expected));
             }
-        check_local(maxerr < 1e-9 * 4 * M_PI * B,
+        check_local(maxerr < FML::TESTS::grid_tol(1e-9, 1e-5) * 4 * M_PI * B,
                     "images: the velocity divergence with TSC (window 3/4 + cos(k h) / 4; max error " + num(maxerr) +
                         ")");
         const auto density = AN::project_image(

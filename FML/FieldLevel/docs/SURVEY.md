@@ -10,7 +10,7 @@ slabs and PencilGrid pencils (step 3, 14 November 2026). Periodic forward-model,
 likelihood and sampler formulas are unchanged.
 
 The observation grid is created from the forward model's backend and copied domain,
-so changing `FML::domain` after model construction does not change its observation
+so changing `FML::default_particle_domain` after model construction does not change its observation
 layout. The existing library aliases remain slab based; use the
 `*ModelT<PencilGrid<3>>` APIs for pencil inference. Distributed examples and the
 calibration frontend now support `USE_PENCIL_GRID=true USE_MPI=true`; see
@@ -54,7 +54,10 @@ remain absent from the signal. The finite-box tracer mean is fixed by the
 forward model; survey-mean/integral-constraint marginalization is not automatic.
 
 `CartesianSurveyObservation` exposes `synthesize` and `adjoint` for custom
-likelihoods. Hermitian inputs are checked through its own reusable FFT plan.
+likelihoods. Hermitian symmetry is checked by an FFT round trip on its own plan for
+the first prediction, which catches a malformed forward; call
+`validate_every_prediction(true)` to check every one (two extra FFTs per evaluation,
+the behaviour before 22 November 2026).
 Constructor metadata, dimensions, finite values and geometry callback errors
 are checked collectively. All ranks must make the same calls in the same order.
 A rank may have no observed cells or no retained Fourier modes. Nonfinite
@@ -217,7 +220,7 @@ invocation; acceptance/divergence statistics and iteration counts are cumulative
 The rank count, ownership, build/precision/thread configuration and full schedule
 must match. The same shared-filesystem, atomic-generation publication and
 one-writer contracts as [periodic checkpoints](FRAMEWORK.md#checkpointrestart-stage-4e-13-november-2026)
-apply; old/incomplete generations remain for caller cleanup, with no fsync or
+apply; older/incomplete generations are pruned as described there, with no fsync or
 transactional output-sink guarantee.
 
 Identity checking includes the likelihood family/law version, mask, selection,

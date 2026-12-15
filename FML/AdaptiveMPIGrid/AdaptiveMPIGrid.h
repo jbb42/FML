@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 #include <type_traits>
@@ -263,6 +265,20 @@ namespace FML {
 
             const std::vector<key_type> & get_domain_start() const { return _domain_start; }
 
+            /// Bytes allocated by the grid on this task (the capacity of its vectors)
+            size_t memory_bytes() const {
+                size_t b = _cells.capacity() * sizeof(Cell) + _data.capacity() * sizeof(T) + _flags.capacity() +
+                           _ghost_cells.capacity() * sizeof(Cell) + _ghost_data.capacity() * sizeof(T) +
+                           _domain_start.capacity() * sizeof(key_type) + _send_ranks.capacity() * sizeof(int) +
+                           _recv_ranks.capacity() * sizeof(int) +
+                           (_recv_offset.capacity() + _recv_count.capacity() + _boundary_cells.capacity() +
+                            _interior_cells.capacity()) *
+                               sizeof(IndexInt);
+                for (auto & v : _send_indices)
+                    b += v.capacity() * sizeof(IndexInt);
+                return b;
+            }
+
             /// The decomposition as an FML::Domain (3D only: a PeanoHilbertDomain with LMAX = 21 bits, the same keys),
             /// e.g. for particles that follow the grid:
             /// [ grid.load_balance(); particles.set_domain(grid.get_domain()); ]
@@ -271,6 +287,8 @@ namespace FML {
                 static_assert(NDIM == 3, "AdaptiveMPIGrid::get_domain: only for NDIM = 3 (PeanoHilbertDomain is 3D)");
                 return FML::Domain::peano_hilbert(_domain_start, unsigned(LMAX));
             }
+            /// The decomposition of the grid over the tasks (as every grid type): get_domain()
+            FML::Domain decomposition() const { return get_domain(); }
 
             //======================================================================
             // Geometry
@@ -332,6 +350,16 @@ namespace FML {
             /// if the leaf set must be independent of the number of tasks.
             template <class U = T>
             AdaptiveMPIGrid<NDIM, U> truncated(int level) const;
+
+            /// A subset of the leaves (collective): the local leaves with keep[i] and the ghosts kept by their owners,
+            /// with the ghost pattern (and the boundary/interior split) restricted to them. local_index / ghost_index
+            /// (if given) get the new index of every local leaf / ghost (-1 if dropped). The subset is not a leaf set
+            /// that covers the box: use it only for the cells (get_cell, get_ghost_cell) and the ghost communication,
+            /// not to search, adapt, truncate or load balance. Used for the levels of a multigrid hierarchy that only
+            /// need the cells near the refined regions
+            AdaptiveMPIGrid subset(const std::vector<char> & keep,
+                                   std::vector<IndexInt> * local_index = nullptr,
+                                   std::vector<IndexInt> * ghost_index = nullptr) const;
 
             //======================================================================
             // Ghosts
@@ -727,6 +755,8 @@ namespace FML {
         //==========================================================================================
         /// Sparse personalized exchange: every task sends a buffer to a few other tasks and does not
         /// know who will send to it. Uses the NBX algorithm (Hoefler, Siebert & Lumsdaine, PPoPP 2010):
+        /// https://doi.org/10.1145/1693453.1693476; author copy:
+        /// https://spcl.inf.ethz.ch/Publications/.pdf/hoefler-dsde-protocols.pdf.
         /// synchronous sends + probing for incoming messages + a non-blocking barrier that is entered
         /// once all our sends have been matched. No O(NTasks) collective or O(NTasks) memory is
         /// needed; cost scales with the number of tasks we actually talk to.
@@ -891,6 +921,12 @@ namespace FML {
         template <int NDIM, class T>
         void AdaptiveMPIGrid<NDIM, T>::build_ghost_pattern() {
             const int me = FML::ThisTask;
+            // Called after every change of the leaves: release the capacity the vectors grew by (adapt and the
+            // migration fill them with push_back, which leaves up to twice the space; with many tasks or a large
+            // grid this is a good part of the grid's memory)
+            _cells.shrink_to_fit();
+            _data.shrink_to_fit();
+            _flags.shrink_to_fit();
             SparseBuffers<IndexInt> sendlists;
 
             // A local leaf is a ghost on every other task whose part of the curve intersects one of the
@@ -923,6 +959,8 @@ namespace FML {
             _interior_cells.clear();
             for (IndexInt i = 0; i < get_n_local(); i++)
                 (is_boundary[i] ? _boundary_cells : _interior_cells).push_back(i);
+            _boundary_cells.shrink_to_fit();
+            _interior_cells.shrink_to_fit();
 
             // Send the cell descriptions
             SparseBuffers<Cell> sendcells;
@@ -949,7 +987,9 @@ namespace FML {
                 _recv_count.push_back(IndexInt(buf.size()));
                 _ghost_cells.insert(_ghost_cells.end(), buf.begin(), buf.end());
             }
+            _ghost_cells.shrink_to_fit();
             _ghost_data.assign(_ghost_cells.size(), T{});
+            _ghost_data.shrink_to_fit();
         }
 
         template <int NDIM, class T>
@@ -1225,6 +1265,77 @@ namespace FML {
         }
 
         template <int NDIM, class T>
+        AdaptiveMPIGrid<NDIM, T> AdaptiveMPIGrid<NDIM, T>::subset(const std::vector<char> & keep,
+                                                                 std::vector<IndexInt> * local_index,
+                                                                 std::vector<IndexInt> * ghost_index) const {
+            assert_mpi(keep.size() == _cells.size(), "AdaptiveMPIGrid::subset: keep has wrong size");
+            // A ghost is kept if its owner keeps it, so the owner sends exactly the ghosts we keep (in the same order)
+            std::vector<char> keepghost;
+            communicate_ghosts(keep, keepghost);
+
+            AdaptiveMPIGrid g;
+            g._levelmin = _levelmin;
+            g._levelmax = _levelmax;
+            g._periodic = _periodic;
+            g._domain_start = _domain_start;
+            std::vector<IndexInt> li(_cells.size(), -1), gi(_ghost_cells.size(), -1);
+            size_t nkeep = 0, nkeepghost = 0;
+            for (auto k : keep)
+                nkeep += k ? 1 : 0;
+            for (auto k : keepghost)
+                nkeepghost += k ? 1 : 0;
+            g._cells.reserve(nkeep);
+            g._data.reserve(nkeep);
+            g._ghost_cells.reserve(nkeepghost);
+            g._ghost_data.reserve(nkeepghost);
+            for (size_t i = 0; i < _cells.size(); i++) {
+                if (not keep[i])
+                    continue;
+                li[i] = IndexInt(g._cells.size());
+                g._cells.push_back(_cells[i]);
+                g._data.push_back(_data[i]);
+            }
+            g._flags.assign(g._cells.size(), KEEP);
+            for (size_t j = 0; j < _recv_ranks.size(); j++) {
+                const IndexInt offset = IndexInt(g._ghost_cells.size());
+                for (IndexInt k = _recv_offset[j]; k < _recv_offset[j] + _recv_count[j]; k++) {
+                    if (not keepghost[k])
+                        continue;
+                    gi[k] = IndexInt(g._ghost_cells.size());
+                    g._ghost_cells.push_back(_ghost_cells[k]);
+                    g._ghost_data.push_back(_ghost_data[k]);
+                }
+                if (IndexInt(g._ghost_cells.size()) > offset) {
+                    g._recv_ranks.push_back(_recv_ranks[j]);
+                    g._recv_offset.push_back(offset);
+                    g._recv_count.push_back(IndexInt(g._ghost_cells.size()) - offset);
+                }
+            }
+            std::vector<char> is_boundary(g._cells.size(), 0);
+            for (size_t j = 0; j < _send_ranks.size(); j++) {
+                std::vector<IndexInt> list;
+                for (auto i : _send_indices[j])
+                    if (keep[i]) {
+                        list.push_back(li[i]);
+                        is_boundary[li[i]] = 1;
+                    }
+                if (not list.empty()) {
+                    g._send_ranks.push_back(_send_ranks[j]);
+                    g._send_indices.push_back(std::move(list));
+                }
+            }
+            for (IndexInt i = 0; i < IndexInt(g._cells.size()); i++)
+                (is_boundary[i] ? g._boundary_cells : g._interior_cells).push_back(i);
+            g._boundary_cells.shrink_to_fit();
+            g._interior_cells.shrink_to_fit();
+            if (local_index)
+                *local_index = std::move(li);
+            if (ghost_index)
+                *ghost_index = std::move(gi);
+            return g;
+        }
+
+        template <int NDIM, class T>
         template <class U>
         AdaptiveMPIGrid<NDIM, U> AdaptiveMPIGrid<NDIM, T>::truncated(int level) const {
             AdaptiveMPIGrid<NDIM, U> g;
@@ -1429,23 +1540,37 @@ namespace FML {
         //==========================================================================================
         template <int NDIM>
         class AdaptiveMPIGridTransfer {
+          public:
+            /// Local leaf indices (and positions in the list of local pairs) are stored in 32 bits
+            using LocalIndex = int32_t;
+
           private:
             IndexInt _nfine{0};
             IndexInt _ncoarse{0};
 
-            // Pairs where both leaves are on this task: fine index, coarse index, volume ratio
-            std::vector<IndexInt> _local_fine;
-            std::vector<IndexInt> _local_coarse;
-            std::vector<double> _local_weight;
+            // The indices are 32 bit (the number of leaves on a task is checked) and the volume ratio of a pair is
+            // stored as the difference of the levels (weight[dl] = 2^(-NDIM dl), the same values), 9 bytes per pair
+            // instead of 24: in a multigrid hierarchy there is one pair per leaf on every level
+            std::array<double, 64> _weight{};
+
+            // Pairs where both leaves are on this task: fine index, coarse index, level difference
+            std::vector<LocalIndex> _local_fine;
+            std::vector<LocalIndex> _local_coarse;
+            std::vector<uint8_t> _local_dlevel;
 
             // Fine side: the fine leaves whose coarse leaf is on another task (per task, in the order sent)
             std::vector<int> _send_ranks;
-            std::vector<std::vector<IndexInt>> _send_fine;
+            std::vector<std::vector<LocalIndex>> _send_fine;
 
-            // Coarse side: the coarse leaf (and volume ratio) of every fine leaf we receive (per task, same order)
+            // Coarse side: the coarse leaf (and level difference) of every fine leaf we receive (per task, same order)
             std::vector<int> _recv_ranks;
-            std::vector<std::vector<IndexInt>> _recv_coarse;
-            std::vector<std::vector<double>> _recv_weight;
+            std::vector<std::vector<LocalIndex>> _recv_coarse;
+            std::vector<std::vector<uint8_t>> _recv_dlevel;
+
+            // Every coarse leaf has fine leaves (true unless filtered). Otherwise the coarse leaves that have some
+            // (restrict_average only sets those and leaves the others as they are)
+            bool _complete{true};
+            std::vector<LocalIndex> _partnered;
 
             // Point-to-point exchange along the pattern: fine -> coarse (forward) or coarse -> fine (backward)
             template <class U>
@@ -1460,10 +1585,34 @@ namespace FML {
             AdaptiveMPIGridTransfer(const AdaptiveMPIGrid<NDIM, TF> & fine, const AdaptiveMPIGrid<NDIM, TC> & coarse);
 
             IndexInt get_n_fine() const { return _nfine; }
+            /// Bytes allocated by the transfer pattern on this task
+            size_t memory_bytes() const {
+                size_t b = _local_fine.capacity() * sizeof(_local_fine[0]) +
+                           _local_coarse.capacity() * sizeof(_local_coarse[0]) +
+                           _local_dlevel.capacity() * sizeof(_local_dlevel[0]);
+                for (auto & v : _send_fine)
+                    b += v.capacity() * sizeof(v[0]);
+                for (auto & v : _recv_coarse)
+                    b += v.capacity() * sizeof(v[0]);
+                for (auto & v : _recv_dlevel)
+                    b += v.capacity() * sizeof(v[0]);
+                return b + _partnered.capacity() * sizeof(LocalIndex);
+            }
             IndexInt get_n_coarse() const { return _ncoarse; }
 
-            /// coarse[j] = volume average of the fine leaves inside coarse leaf j
+            /// coarse[j] = volume average of the fine leaves inside coarse leaf j. For a filtered pattern the coarse
+            /// leaves without fine leaves keep their values (0 if coarse is resized)
             void restrict_average(const std::vector<double> & fine, std::vector<double> & coarse) const;
+
+            /// The pattern for a subset of the fine leaves (collective): the pairs of the fine leaves with
+            /// fine_keep[i], on grids with the new local indices fine_index (nfine leaves) and coarse_index (ncoarse
+            /// leaves; the coarse leaves of the kept pairs must be kept). E.g. for grids made with
+            /// AdaptiveMPIGrid::subset. Coarse leaves left without fine leaves keep their values in restrict_average
+            AdaptiveMPIGridTransfer filtered(const std::vector<char> & fine_keep,
+                                             const std::vector<IndexInt> & fine_index,
+                                             IndexInt nfine,
+                                             const std::vector<IndexInt> & coarse_index,
+                                             IndexInt ncoarse) const;
 
             /// fine[i] = value of the coarse leaf containing fine leaf i (U trivially copyable)
             template <class U>
@@ -1476,20 +1625,20 @@ namespace FML {
             //======================================================================
             /// The local pairs (indices into the list of fine/coarse pairs on this task) whose coarse leaf is
             /// selected, and those whose fine leaf is selected
-            std::vector<IndexInt> local_pairs_with_coarse(const std::vector<char> & coarse_selected) const;
-            std::vector<IndexInt> local_pairs_with_fine(const std::vector<char> & fine_selected) const;
+            std::vector<LocalIndex> local_pairs_with_coarse(const std::vector<char> & coarse_selected) const;
+            std::vector<LocalIndex> local_pairs_with_fine(const std::vector<char> & fine_selected) const;
             /// restrict_average into the selected coarse leaves only (pairs = local_pairs_with_coarse(selected));
             /// the other coarse values are left as they are (coarse must have the size of the coarse grid)
             void restrict_average_selected(const std::vector<double> & fine,
                                            std::vector<double> & coarse,
                                            const std::vector<char> & coarse_selected,
-                                           const std::vector<IndexInt> & pairs) const;
+                                           const std::vector<LocalIndex> & pairs) const;
             /// gather_from_coarse into the selected fine leaves only (pairs = local_pairs_with_fine(selected))
             template <class U>
             void gather_from_coarse_selected(const std::vector<U> & coarse,
                                              std::vector<U> & fine,
                                              const std::vector<char> & fine_selected,
-                                             const std::vector<IndexInt> & pairs) const;
+                                             const std::vector<LocalIndex> & pairs) const;
         };
 
         template <int NDIM>
@@ -1503,10 +1652,15 @@ namespace FML {
                 int level;
             };
             const int me = FML::ThisTask;
+            assert_mpi(_nfine < IndexInt(std::numeric_limits<LocalIndex>::max()) and
+                           _ncoarse < IndexInt(std::numeric_limits<LocalIndex>::max()),
+                       "AdaptiveMPIGridTransfer: too many leaves on one task for 32 bit indices");
+            for (int dl = 0; dl < int(_weight.size()); dl++)
+                _weight[dl] = std::ldexp(1.0, -NDIM * dl);
 
             // Every fine leaf goes to the owner of its first key in the coarse partition
             typename Grid::template SparseBuffers<KeyLevel> sendkeys;
-            std::map<int, std::vector<IndexInt>> sendfine;
+            std::map<int, std::vector<LocalIndex>> sendfine;
             for (IndexInt i = 0; i < _nfine; i++) {
                 const auto & c = fine.get_cell(i);
                 const int r = coarse.owner_of_key(c.key);
@@ -1515,12 +1669,12 @@ namespace FML {
                     assert_mpi(ref.is_local(), "AdaptiveMPIGridTransfer: coarse leaf not found");
                     const int lc = coarse.get_cell(ref.index).level;
                     assert_mpi(lc <= c.level, "AdaptiveMPIGridTransfer: the coarse grid is finer than the fine grid");
-                    _local_fine.push_back(i);
-                    _local_coarse.push_back(ref.index);
-                    _local_weight.push_back(std::ldexp(1.0, -NDIM * (c.level - lc)));
+                    _local_fine.push_back(LocalIndex(i));
+                    _local_coarse.push_back(LocalIndex(ref.index));
+                    _local_dlevel.push_back(uint8_t(c.level - lc));
                 } else {
                     sendkeys[r].push_back({c.key, int(c.level)});
-                    sendfine[r].push_back(i);
+                    sendfine[r].push_back(LocalIndex(i));
                 }
             }
             for (auto & [r, list] : sendfine) {
@@ -1534,16 +1688,19 @@ namespace FML {
                     continue;
                 _recv_ranks.push_back(r);
                 _recv_coarse.emplace_back();
-                _recv_weight.emplace_back();
+                _recv_dlevel.emplace_back();
                 for (auto & kl : buf) {
                     auto ref = coarse.find_leaf_by_key(kl.key);
                     assert_mpi(ref.is_local(), "AdaptiveMPIGridTransfer: coarse leaf not found on its owner");
                     const int lc = coarse.get_cell(ref.index).level;
                     assert_mpi(lc <= kl.level, "AdaptiveMPIGridTransfer: the coarse grid is finer than the fine grid");
-                    _recv_coarse.back().push_back(ref.index);
-                    _recv_weight.back().push_back(std::ldexp(1.0, -NDIM * (kl.level - lc)));
+                    _recv_coarse.back().push_back(LocalIndex(ref.index));
+                    _recv_dlevel.back().push_back(uint8_t(kl.level - lc));
                 }
             }
+            _local_fine.shrink_to_fit();
+            _local_coarse.shrink_to_fit();
+            _local_dlevel.shrink_to_fit();
         }
 
         template <int NDIM>
@@ -1589,12 +1746,89 @@ namespace FML {
                     sendbufs[j].push_back(fine[i]);
             }
             exchange(true, sendbufs, recvbufs);
-            coarse.assign(_ncoarse, 0.0);
+            coarse.resize(_ncoarse);
+            if (_complete)
+                std::fill(coarse.begin(), coarse.end(), 0.0);
+            else
+                for (auto j : _partnered)
+                    coarse[j] = 0.0;
             for (size_t k = 0; k < _local_fine.size(); k++)
-                coarse[_local_coarse[k]] += _local_weight[k] * fine[_local_fine[k]];
+                coarse[_local_coarse[k]] += _weight[_local_dlevel[k]] * fine[_local_fine[k]];
             for (size_t j = 0; j < _recv_ranks.size(); j++)
                 for (size_t k = 0; k < _recv_coarse[j].size(); k++)
-                    coarse[_recv_coarse[j][k]] += _recv_weight[j][k] * recvbufs[j][k];
+                    coarse[_recv_coarse[j][k]] += _weight[_recv_dlevel[j][k]] * recvbufs[j][k];
+        }
+
+        template <int NDIM>
+        AdaptiveMPIGridTransfer<NDIM> AdaptiveMPIGridTransfer<NDIM>::filtered(const std::vector<char> & fine_keep,
+                                                                              const std::vector<IndexInt> & fine_index,
+                                                                              IndexInt nfine,
+                                                                              const std::vector<IndexInt> & coarse_index,
+                                                                              IndexInt ncoarse) const {
+            assert_mpi(IndexInt(fine_keep.size()) == _nfine and IndexInt(fine_index.size()) == _nfine and
+                           IndexInt(coarse_index.size()) == _ncoarse,
+                       "AdaptiveMPIGridTransfer::filtered: wrong sizes");
+            AdaptiveMPIGridTransfer t;
+            t._nfine = nfine;
+            t._ncoarse = ncoarse;
+            t._weight = _weight;
+            auto coarse_new = [&](LocalIndex j) {
+                const IndexInt c = coarse_index[j];
+                assert_mpi(c >= 0, "AdaptiveMPIGridTransfer::filtered: the coarse leaf of a kept fine leaf is dropped");
+                return LocalIndex(c);
+            };
+            for (size_t k = 0; k < _local_fine.size(); k++) {
+                if (not fine_keep[_local_fine[k]])
+                    continue;
+                t._local_fine.push_back(LocalIndex(fine_index[_local_fine[k]]));
+                t._local_coarse.push_back(coarse_new(_local_coarse[k]));
+                t._local_dlevel.push_back(_local_dlevel[k]);
+            }
+            // The receiving side learns which of the fine leaves it gets are kept
+            std::vector<std::vector<char>> sendflags(_send_ranks.size()), recvflags;
+            for (size_t j = 0; j < _send_ranks.size(); j++) {
+                std::vector<LocalIndex> list;
+                for (auto i : _send_fine[j]) {
+                    sendflags[j].push_back(fine_keep[i]);
+                    if (fine_keep[i])
+                        list.push_back(LocalIndex(fine_index[i]));
+                }
+                if (not list.empty()) {
+                    t._send_ranks.push_back(_send_ranks[j]);
+                    t._send_fine.push_back(std::move(list));
+                }
+            }
+            exchange(true, sendflags, recvflags);
+            for (size_t j = 0; j < _recv_ranks.size(); j++) {
+                std::vector<LocalIndex> coarse;
+                std::vector<uint8_t> dlevel;
+                for (size_t k = 0; k < _recv_coarse[j].size(); k++)
+                    if (recvflags[j][k]) {
+                        coarse.push_back(coarse_new(_recv_coarse[j][k]));
+                        dlevel.push_back(_recv_dlevel[j][k]);
+                    }
+                if (not coarse.empty()) {
+                    t._recv_ranks.push_back(_recv_ranks[j]);
+                    t._recv_coarse.push_back(std::move(coarse));
+                    t._recv_dlevel.push_back(std::move(dlevel));
+                }
+            }
+            t._local_fine.shrink_to_fit();
+            t._local_coarse.shrink_to_fit();
+            t._local_dlevel.shrink_to_fit();
+            std::vector<char> has(ncoarse, 0);
+            for (auto j : t._local_coarse)
+                has[j] = 1;
+            for (auto & list : t._recv_coarse)
+                for (auto j : list)
+                    has[j] = 1;
+            for (IndexInt j = 0; j < ncoarse; j++)
+                if (has[j])
+                    t._partnered.push_back(LocalIndex(j));
+            t._complete = IndexInt(t._partnered.size()) == ncoarse;
+            if (t._complete)
+                std::vector<LocalIndex>().swap(t._partnered);
+            return t;
         }
 
         template <int NDIM>
@@ -1617,20 +1851,22 @@ namespace FML {
         }
 
         template <int NDIM>
-        std::vector<IndexInt> AdaptiveMPIGridTransfer<NDIM>::local_pairs_with_coarse(const std::vector<char> & sel) const {
-            std::vector<IndexInt> pairs;
+        std::vector<typename AdaptiveMPIGridTransfer<NDIM>::LocalIndex>
+        AdaptiveMPIGridTransfer<NDIM>::local_pairs_with_coarse(const std::vector<char> & sel) const {
+            std::vector<LocalIndex> pairs;
             for (size_t k = 0; k < _local_fine.size(); k++)
                 if (sel[_local_coarse[k]])
-                    pairs.push_back(IndexInt(k));
+                    pairs.push_back(LocalIndex(k));
             return pairs;
         }
 
         template <int NDIM>
-        std::vector<IndexInt> AdaptiveMPIGridTransfer<NDIM>::local_pairs_with_fine(const std::vector<char> & sel) const {
-            std::vector<IndexInt> pairs;
+        std::vector<typename AdaptiveMPIGridTransfer<NDIM>::LocalIndex>
+        AdaptiveMPIGridTransfer<NDIM>::local_pairs_with_fine(const std::vector<char> & sel) const {
+            std::vector<LocalIndex> pairs;
             for (size_t k = 0; k < _local_fine.size(); k++)
                 if (sel[_local_fine[k]])
-                    pairs.push_back(IndexInt(k));
+                    pairs.push_back(LocalIndex(k));
             return pairs;
         }
 
@@ -1638,7 +1874,7 @@ namespace FML {
         void AdaptiveMPIGridTransfer<NDIM>::restrict_average_selected(const std::vector<double> & fine,
                                                                       std::vector<double> & coarse,
                                                                       const std::vector<char> & sel,
-                                                                      const std::vector<IndexInt> & pairs) const {
+                                                                      const std::vector<LocalIndex> & pairs) const {
             assert_mpi(IndexInt(fine.size()) == _nfine and IndexInt(coarse.size()) == _ncoarse,
                        "restrict_average_selected: vectors have the wrong size");
             std::vector<std::vector<double>> sendbufs(_send_ranks.size()), recvbufs;
@@ -1655,19 +1891,19 @@ namespace FML {
                     if (sel[c])
                         coarse[c] = 0.0;
             for (auto k : pairs)
-                coarse[_local_coarse[k]] += _local_weight[k] * fine[_local_fine[k]];
+                coarse[_local_coarse[k]] += _weight[_local_dlevel[k]] * fine[_local_fine[k]];
             for (size_t j = 0; j < _recv_ranks.size(); j++)
                 for (size_t k = 0; k < _recv_coarse[j].size(); k++)
                     if (sel[_recv_coarse[j][k]])
-                        coarse[_recv_coarse[j][k]] += _recv_weight[j][k] * recvbufs[j][k];
+                        coarse[_recv_coarse[j][k]] += _weight[_recv_dlevel[j][k]] * recvbufs[j][k];
         }
 
         template <int NDIM>
         template <class U>
         void AdaptiveMPIGridTransfer<NDIM>::gather_from_coarse_selected(const std::vector<U> & coarse,
-                                                                       std::vector<U> & fine,
-                                                                       const std::vector<char> & sel,
-                                                                       const std::vector<IndexInt> & pairs) const {
+                                                                        std::vector<U> & fine,
+                                                                        const std::vector<char> & sel,
+                                                                        const std::vector<LocalIndex> & pairs) const {
             assert_mpi(IndexInt(coarse.size()) == _ncoarse, "gather_from_coarse_selected: coarse vector has wrong size");
             std::vector<std::vector<U>> sendbufs(_recv_ranks.size()), recvbufs;
             for (size_t j = 0; j < _recv_ranks.size(); j++) {

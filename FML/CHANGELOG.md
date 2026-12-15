@@ -11,6 +11,907 @@ The entries below are relative to upstream commit `f9f666a` (April 2026).
   matter only); the missing types are zero. Before, such snapshots failed with "No NumPart_ThisFile in the header".
   Test 4 of `GadgetUtils/example/TestHDF5.cpp`.
 
+### AMRDilatonExample: refine where the field varies (the convergence-order checks failed since the example was written)
+- The full run (levels to 7 and 8) gave order 1.36 for w and 1.14-1.89 for the force (the "quick" run 1.93): the same
+  results at every commit back to e36bf61d, so not a regression. The compensated profile has an underdense ring with
+  w ~ 1.04 at r = 0.2, decaying to 1 over the range of the field (0.03 box); refined only within 0.2, that transition
+  lay on level 4-5 cells, as large as the range, and its error did not converge and leaked into the measured region
+  (r < 0.2) across the coarse/fine interface. In the interior, and at interfaces whose coarse side resolves the range
+  (single-level jumps, levels 6-8), the error converges at second order.
+- Refined within 0.25: order 2.00 (w) and 1.97 (force) for r = 1 and 3/2; AMR levels 4-7 = uniform level 7 (rms w error
+  4.5e-4); 1 and 2 tasks identical.
+- `AMRDilatonSolverCosmology::set_coarse_fine_limiter` (default on, as before) to run without the limiter.
+
+### AMR level truncation (Barreira, Bose & Li 2015)
+- `AMRMultiGridSolver::set_truncation_level(T)`: solve only on the multigrid level whose finest cells are at refinement
+  level T (the truncated leaves, the external fields their volume averages; V-cycles from there, no FAS source) and
+  interpolate the field linearly (with gradients) to the finer leaves. A partial solve whose unknowns are all finer than T
+  is skipped when the field is that of the last truncated solve. Needs a full hierarchy (checked).
+  `get_truncation_vcycle_level`, `get_residual(level)`. V-cycle bottom test robust to a stop level below the start.
+- `AMRDGPSolverCosmology::set_truncation_level` (the discriminant is checked on the truncated grid),
+  `AMRFofrSolverCosmology::set_truncation_level`; AMRCode `scalar_truncation_level` (any scalar field; a full hierarchy).
+- Tests (`AMRDGPExample`): at the finest level identical; the field on the leaves at levels <= T equals a full solve on
+  `grid.truncated(T)` with the averaged density to 1e-16; force error vs the exact solution 0.39% (full) / 0.65% (T = 6)
+  / 6.9% (T = 5). AMRCode nDGP (64^3 in 128 Mpc/h, levels 6-9): DGP solves 52.6 s (full hierarchy), 31.0 s (T = 7),
+  17.6 s (T = 6); P(k) changed by 0.52% (T = 7) / 1.7% (T = 6) for k < 5 h/Mpc at z = 0. T = 8 is slower (sub-step
+  solves become truncated full solves); a truncated partial solve and compact hierarchies are left for later.
+
+### AMR f(R): AMRFofrSolverCosmology (Bose et al. 2017 cell solve), f(R) in AMRCode, screened cutoff
+- `MultigridSolver/AMRFofrSolver.h`: Hu-Sawicki f(R) on an AdaptiveMPIGrid, the AMR version of FofrSolverCosmology
+  (same parameters, background, units and PhiF). Unknown w = |f_R| / |f_R_bar|(a); the cell update solves exactly for
+  sqrt(w) (Bose, Li, Barreira et al. 2017, arXiv:1611.09375: the positive root of a cubic for n = 1, a monotone equation
+  otherwise), so w > 0 on every level. On a uniform grid = FofrSolverCosmology to 1e-11.
+- With the Compton wavelength below the cell size and deep wells (|f_R0| = 1e-6, a = 0.3) the V-cycles stalled (also
+  with FofrSolverCosmology on a uniform grid; not changed). `AMRMultiGridSolver::set_coarsest_solve_level`: the V-cycles
+  stop at a given refinement level and relax all its cells there; AMRFofrSolver stops at cells of <= 2 Compton
+  wavelengths (`set_coarsest_cell_over_compton`): converges (28 V-cycles; stalled stopping at 3.7 Compton wavelengths).
+- Screened cutoff (Barreira, Bose & Li 2015, arXiv:1511.08200, their proposal for chameleons):
+  `AMRMultiGridSolver::solve(eq, unknown)` (a partial solve with any set of unknown leaves;
+  `AMRMultiGridHierarchy::make_active_set`), `AMRFofrSolverCosmology::set_screened_cutoff(w)`: refined leaves with w below
+  it in the previous solution are held fixed. F6 at a = 0.3: 3x faster, force unchanged to 2e-8 of its peak.
+- AMRCode: `gravity_model = f(R)` (`fofr_fR0`, `fofr_n`, `fofr_epsilon`, `fofr_start_redshift`,
+  `fofr_screened_cutoff`). F5, 64^3 in 128 Mpc/h: P_f(R)/P_LCDM at z = 0 within 0.3-0.8% of SimulationCode's exact PM
+  solver (same initial amplitude) up to k ~ 2 h/Mpc, lower at z = 1 above k ~ 1 (resolved screening); +70% time. The
+  cutoff in the sub-step solves only (held through the whole run it moved P(k) by up to 2%): 0.2% / 0.55% at z = 0.
+- `examples/AMRFofrExample.cpp` (uniform = FofrSolverCosmology, refinement convergence against a uniform 128^3 solve,
+  deep screening, screened cutoff; the same on 1, 2 and 4 tasks). Docs: book (Multigrid, AMR code), website (AMR page),
+  AMRMultiGridSolver.md, AMRCode README and parameterfile.txt. Bose2017 reference: the authors corrected.
+- Known: `AMRDilatonExample`'s convergence-order checks of w fail (order 1.36 < the expected ~1.9), also before
+  ce24cc12 (fixed below: the test, not the solver).
+
+### DGP multigrid: plaquette stencil for the mixed derivatives (removes the large-scale nDGP P(k) offset)
+- `DGPSolverCosmology::set_cross_stencil("plaquette")` (default `"standard"`; the environment variable
+  `FML_DGP_CROSS_STENCIL=plaquette` changes the default): in the nonlinear term each phi_ij^2 (i != j) is the mean of the
+  squares of the four one-sided (plaquette) mixed differences, built from the same one-step operators as the compact
+  phi_ii. The discrete (nabla^2 phi)^2 - (nabla_i nabla_j phi)^2 is then an exact total derivative (zero sum over the
+  box) like the continuum one. With the wide stencil of ECOSMOG it has a positive mean (0.47 of its rms on a random
+  field) and a k^0 part that suppresses P(k) by a constant 0.25/0.40/0.58% at z = 1/0.5/0 on the largest scales
+  (r_c H0 = 1, h = 1 Mpc/h), the offset from linear theory reported for EFT-Ramses, ECOSMOG and MG-AREPO
+  (Woodcock et al. 2026, arXiv:2607.24940). With the plaquette stencil it is <= 0.02% and the rest grows as k^2. Same
+  27 cells; the Laplacian and the Newton derivative are unchanged.
+- `AMRDGPSolverCosmology::set_cross_stencil` (same options and environment variable): `AMRMultiGridSolver` keeps the
+  one-sided face differences of every cell (`set_face_difference_field`, `get_face_differences`, lagged within a
+  sweep like the gradient field), and `get_plaquette_squares` gives sum_{a != b} f_ab^2 from the differences of those of
+  a cell and its face neighbours (centre, 6 face and 12 edge cells; coarse/fine faces as in the Laplacian). On a
+  uniform grid exactly the stencil of `DGPSolverCosmology` (box mean of the term 1e-18 of its rms; AMR and uniform
+  solutions equal to 1e-9). Across refinement boundaries only approximately a total derivative (levels 3-5, random
+  field: mean 0.014 of the rms vs 0.14 standard). `AMRDGPExample`: second order with both stencils.
+- SimulationCode: `multigrid_dgp_cross_stencil` (`standard`, `plaquette`) for DGP, CubicGalileon and Horndeski with
+  the exact solution.
+- `test_multigrid`: the plaquette solve converges (0.8% rms from the standard one on a halo), unknown stencils throw,
+  and the box mean of the discrete term is 1e-18 of its rms with the plaquette stencil (0.47 with the wide one); the
+  same for the AMR solver on uniform and refined grids, and AMR = uniform solver on a uniform grid for both stencils.
+- Docs: the book (Multigrid, DGP; MG simulations), the website (multigrid page, section 6; N-body page, DGP).
+
+### Polyspectra: dealiased bispectrum 3-4 times faster, same results
+- `compute_polyspectrum` (and the bin counts): with a padded (dealiasing) mesh, the configurations whose shells' upper
+  edges sum to at most 2 pi Nmesh cannot wrap and are summed on the source mesh (the same sum up to round-off); only
+  the others on the padded mesh. About 2/3 of the bispectrum configurations for linear bins up to the Nyquist frequency.
+- `integrate_configurations`: with all the shells of a batch resident (the default cache), one sweep over the rows of
+  the shells (each row of every shell copied to a buffer once) sums every configuration, instead of one sweep over
+  three whole grids per configuration (memory bound). `ShellCache::get_bins`, `capacity`.
+- SimulationCode: the bispectrum bin counts (they depend on the mesh and the bins only) are computed at the first output
+  and reused at the others.
+- 128^3 bispectrum, 10 bins, 1 thread: 10.5 -> 3.3 s; SimulationCode, 3 outputs: 30.6 -> 8.4 s (B and N identical in
+  the output files). `test_pofk`: the batch count and byte budget checks follow the two mesh groups.
+
+### GadgetUtils: python module libGadgetUtils (pybind11)
+- `GadgetUtils/PythonWrapper`: `GadgetReader` / `GadgetWriter` for binary GADGET files and, with `USE_HDF5 = true`,
+  `GadgetHDF5Reader` / `GadgetHDF5Writer` (same methods); `is_hdf5_snapshot`, `has_hdf5`, `id_bytes`, `float_bytes`.
+  Particles as NumPy arrays (ids (N,), pos (N,3) in [0,1), vel (N,3)); dtypes follow the FML build. Dark matter only
+  for now; other particle types (a family in the particle, a types array, OmegaFamilyOverOmegaM) are a straightforward
+  extension left for later (see the README).
+- Velocities: `read_gadget` returns the peculiar velocity a dx/dt in km/s (sqrt(a) times the file's sqrt(a) dx/dt);
+  `write_gadget_single` stores vel * vel_norm, so vel_norm = 1/sqrt(a) writes peculiar velocities back unchanged.
+- IDs that do not fit the build's ID type are refused; `get_header` before a read is an error. `make test`: round trip
+  (binary, and HDF5 if built with it). Python module by Daniela Saadeh (PR #13).
+
+### AMRCode and AMRMultiGridSolver: 2.7 -> 1.0 kB per particle (symmetron 4.8 -> 1.15 kB), same results
+- `AMRMultiGridHierarchy`: the levels, faces, relaxed cells, transfers and cached partial-solve sets of
+  `AMRMultiGridSolver`, which depend only on the leaves. Solvers on the same leaves share one
+  (`AMRMultiGridSolver(std::shared_ptr<const AMRMultiGridHierarchy>)`) and only hold their fields; AMRCode's potential,
+  scalar-field and CDM-potential solvers do. `AMRMultiGridSolver(grid)` still builds its own.
+- Compact levels (`AMRMultiGridHierarchy(grid, coarsest_level, true)`, used by AMRCode): the levels between the base
+  level and the finest store only the cells near the refined regions instead of a copy of the base grid each (cells
+  first stored on a level take their values from the leaves). Built one level at a time, so at most two full levels
+  exist. `set_subtract_mean_residual` and `set_gradient_field` (DGP) need a full hierarchy (the default; checked).
+- Storage: faces in 5 instead of 20 bytes, 32 bit cell lists, one gradient buffer for all levels instead of one array
+  per level, no FAS source or `f0` on level 0.
+- `AdaptiveMPIGridTransfer`: 32 bit indices and level differences instead of weights (9 instead of 24 bytes per pair,
+  the same weights); `filtered` (the pattern for a subset of the leaves; `restrict_average` then leaves the coarse
+  leaves without fine leaves unchanged). `AdaptiveMPIGrid::subset` (kept cells with the ghost pattern restricted to
+  them). `memory_bytes()` on both.
+- `memory_usage()` on the hierarchy and the solver; AMRCode's log gives the solver memory per particle by part.
+- Lower peaks (measured with an instrumented run: the peak was set by temporaries on top of the live data): AMRCode
+  frees the old solvers before refining (when the grid changes; `refine_on_particle_count(..., before_adapt)`) and
+  before the outputs (`AMRNBodySimulation::release_solvers`, rebuilt at the next force computation); the grid
+  (`build_ghost_pattern`, `subset`) and the per-leaf forces keep no spare capacity; the P(k) copies only the
+  positions (and masses) and frees the copy before the FFT; the V-cycle temporaries are one set of buffers for all
+  the levels instead of one per level held through the recursion. 64^3 LCDM 333 -> 257 MB, symmetron 362 -> 298 MB.
+- `TestPartialSolve`: a shared hierarchy, and a compact against a full hierarchy over full and partial solves after a
+  new initial guess (identical; caught a bug in development).
+- P(k) and snapshots are byte-identical to before (32^3 and 64^3 LCDM, symmetron and dilaton runs on 1 and 2 tasks).
+  64^3 in 128 Mpc/h, levels 6-12, one task: peak memory LCDM 731 -> 257 MB, symmetron 1259 -> 298 MB; run time LCDM
+  102 -> 94 s, symmetron 140 -> 103 s (solves 25% faster, solver setup 10% slower).
+
+### MCMC: MultiNest-style ellipsoidal bounds in nested sampling
+- `NestedOptions::method = "ellipsoid"`: new points drawn uniformly from a union of ellipsoids bounding each cluster's
+  live points (Feroz & Hobson 2008; 2-means splitting, expected-volume floor, `enlargement`, `aggressive_split`,
+  exact overlaps, the whole cube while it is smaller), rebuilt every `update_every` dead points and stored in the
+  checkpoint (format 3). Clustering, local evidences, simulated errors, MPI/thread independence and exact resume as for
+  slice sampling. `evidence_tolerance`: MultiNest's stopping rule. `NestedResult::n_ellipsoids`.
+- `./mcmc`: `nested_method`, `nested_evidence_tolerance`, `nested_enlargement`, `nested_update_every`,
+  `nested_aggressive_split`.
+- `tests/test_nested_ellipsoid.cpp`: the evidence and moment checks of mcmc_nested_sampler_20261208.patch (5D
+  Gaussian, two modes, 11D correlated Gaussian as a BACCO fit), calibration over seeds, threads and resume. The 11D case
+  needs 100× fewer likelihood evaluations than slice sampling; DESI BAO + BBN ln Z agrees with slice sampling.
+- Merged instead of the patch's separate `NestedSampler` class, which would have replaced the clustered, MPI and
+  checkpointed sampler used by `./mcmc`.
+
+### MCMC: speed blocks, dragging, measured speeds, monitoring, covmats by name, evaluate mode, clustered nested sampling
+- Speed blocks: `SampledParameter::speed_block` (any number of speeds; `fast` is block 1), `SamplerOptions::oversample`
+  per block; each block's update moves the faster parameters along their regression; per-block scales.
+- `measure_speeds` (`measure_block_speeds`): oversampling (t_slow/t_block)^0.4 from timed evaluations (Planck
+  plik_lite + A_planck: 50 fast updates per step). `drag` (Neal 2005): dragging of the faster parameters along each
+  slow proposal; 2.6 times the slow ESS per slow evaluation when the fast parameters depend nonlinearly on the slow
+  ones, no gain for a linear dependence.
+- Monitoring: `<root>.progress`, `callback(SamplerProgress)` (can stop the run), stuck-chain detection (`max_tries`,
+  default max(1000, 40 d)), exceptions in a chain stop every MPI process with their message.
+- Covmats matched by name and aliases (`CovmatMatch`; `./mcmc` reads CosmoMC/Cobaya/Planck names) with validation.
+- Checkpoint format 3 (blocks, dragging, measured oversampling); formats 1 and 2 still resume. Two-speed runs give
+  the same numbers as before.
+- Nested sampling: clustering of the live points as PolyChord (per-cluster volumes and whitening, new points ∝ X_c,
+  simulated errors with Dirichlet splits), local evidences of the modes (`cluster_logZ`, errors, `posterior_cluster`).
+  Two 0.3/0.7 modes: split every time; ln Z error calibrated (2D: 0.135 vs reported 0.151; without clustering 0.180 vs
+  0.143); local ln Z unbiased in 2D and 5D.
+- `./mcmc`: `sampler = evaluate` (each likelihood's chi^2 and time, the theory time, speeds and the oversampling to
+  use), `mcmc_drag`, `mcmc_drag_steps`, `mcmc_measure_speeds`, `mcmc_oversample_power`, `mcmc_max_tries`,
+  `mcmc_progress`, `nested_clustering`; covmat report.
+- Tests: `test_sampler` 96 checks (+12: covmats, monitoring, blocks, speeds, dragging, resume); `test_nested` 48
+  (+6: clustering, local evidences, resume across a split). `test_sampler` now also passes on 2 MPI processes (the
+  call counts are summed over processes). Plan items 1.4, 1.7, 1.9, 2.2a and 3.3 done.
+
+### MCMC: affine-invariant ensemble sampler as emcee (MCMC/EnsembleSampler.h)
+- `run_ensemble`: red-blue walker updates in parallel over MPI processes and OpenMP threads; moves Stretch, Walk,
+  DE, DESnooker, KDE in weighted mixtures; emcee's autocorrelation-time stopping rule (`integrated_autocorr_time`,
+  steps > 50 tau and tau stable to 1%), automatic burn-in 3 tau; bitwise reproducible for any number of
+  processes/threads; exact resume. Output: all walkers after the burn-in as one GetDist chain.
+- `./mcmc`: `sampler = ensemble`, `ensemble_walkers`, `ensemble_moves` (e.g. `de:0.8,snooker:0.2`),
+  `ensemble_check_every`, `ensemble_tau_factor`, `ensemble_burn_in`, `ensemble_thin`.
+- Tests (`test_ensemble`, 44 checks): tau of AR(1); every move on a skewed Gamma target; affine invariance (bitwise);
+  6 decades of scale; prior bound; stopping rule; reproducibility; resume; MPI 1-4 bitwise identical.
+- DESI DR2 BAO + BBN: H0 = 68.58 +- 0.60 with stretch (216k evaluations) and with DE + snooker (80k), as Sampler.
+
+### MCMC: nested sampling (MCMC/NestedSampler.h)
+- `run_nested`: Bayesian evidence and weighted posterior for a `Posterior` (flat or truncated-Gaussian priors via
+  `prior_transform`). PolyChord-like: slice sampling along whitened directions of the live points; `batch` points
+  replaced per iteration over MPI processes and OpenMP threads, with the varying number of live points in the
+  volume bookkeeping; ln Z error from simulated shrinkage; information H; precision criterion as PolyChord.
+  Reproducible for any number of processes/threads at fixed batch; checkpoint/resume (exact). No clustering or
+  fast/slow yet.
+- Output: `<root>_1.txt` (weighted posterior, -ln P as `Sampler`), `<root>.evidence.txt`, `.summary.txt`, `.covmat`.
+- `./mcmc`: `sampler = nested`, `nested_live`, `nested_repeats`, `nested_precision`, `nested_batch`.
+- Tests: `MCMC/tests/test_nested` (42 checks): exact ln Z for correlated Gaussians, Gaussian priors, two modes and
+  a failing likelihood; error calibration over seeds (chi2/n = 1.00 over 200 seeds); exact resume; MPI 1-4.
+- DESI DR2 BAO + BBN: ln Z(LCDM) = -13.63 +- 0.30, posterior as Sampler's. w0waCDM (w0 in [-2,0], wa in [-3,2]): ln Z = -14.61 +- 0.27,
+  ln B(w0wa/LCDM) = -0.98 +- 0.40.
+
+### MCMC: importance reweighting and chain files (MCMC/Importance.h, MCMC/Chains.h)
+- `Chains.h`: `read_chains` (GetDist `<root>_*.txt` + `.paramnames` + `.ranges`, GetDist's `skip`/`thin` with
+  multiplicities), `write_chains`, `write_chain_summary`; `WeightedChains` with weighted mean, standard deviation,
+  covariance, quantiles and Kish effective samples.
+- `Importance.h`: `importance_reweight` (new posterior; weights from the stored -ln P) and `importance_add` (extra
+  likelihood term), new or replaced derived parameters, rows over MPI processes and OpenMP threads (identical
+  results for 1-4 processes), `importance_report` with the effective samples left.
+- `./mcmc`: `importance_chains = root` (sampler = importance), `importance_skip`, `importance_thin`,
+  `importance_keep_derived`. DESI DR2 BAO chains + BBN by reweighting: H0 = 68.56 +- 0.60, 24% of the ESS left.
+- `Sampler` writes `.paramnames`/`.ranges` at the start, so an interrupted run can be read.
+- Tests: `MCMC/tests/test_importance` (54 checks). Plan items 3.1, 3.2 and 3.6 done.
+
+### MCMC: stopping on confidence limits and ESS, random-direction proposal, Hessian initial proposal
+- `SamplerOptions::Rminus1_cl_stop`/`Rminus1_cl_level` (Cobaya's tail criterion: spread over the chains of the
+  bounds of the central interval, in units of sigma) and `min_ess` (smallest bulk/tail ESS from `Diagnostics.h`;
+  the stopping rule for a single chain, which before always ran to `max_steps`). Both off by default;
+  `Sampler::Rminus1_cl()`, `Sampler::min_ess()`.
+- `SamplerOptions::proposal = ProposalKind::RandomDirection`: the CosmoMC/Cobaya proposal (cycling random orthonormal
+  basis, exponential/2D-Gaussian length mixture), tuned to 35% acceptance (`target_acceptance`). Gaussian stays the
+  default: with our adapted scale it was not more efficient in tests (README).
+- `SamplerOptions::hessian_covmat`: initial proposal from the inverse Hessian at the best fit (MontePython's inverse
+  Fisher matrix), written to `<root>.hessian.covmat`; `Sampler::hessian_best_fit()`.
+- Checkpoint format version 2 (adds the random-direction basis); version 1 checkpoints still resume.
+- `./mcmc` (CosmologyFitting): `mcmc_Rminus1_cl`, `mcmc_Rminus1_cl_level`, `mcmc_min_ess`, `mcmc_proposal`,
+  `mcmc_target_acceptance`, `mcmc_hessian_covmat`.
+- `MCMC/Plan.md`: the capabilities still to add, from a comparison with Cobaya, MontePython 3 and emcee.
+- Tests (`test_sampler`, 67 checks): the tail statistic recomputed from the samples, stopping on it and on ESS
+  (also one chain), random-direction moments, fast/slow and exact resume, the Hessian covariance and best fit.
+  Identical results with 1–4 MPI processes.
+
+### FieldLevel: MAMS / MCLMC on the bias-marginalized posterior
+- `FF::sample_bias_marginalized_mclmc` (`MarginalizedBias.h`): `run_mclmc` on (white field, spectrum parameters) with
+  the biases integrated out; field unpreconditioned, parameters in units of a given scale, bounds by reflection,
+  distributed hooks of the model. Tests: short MAMS and MCLMC runs on slabs and pencils, 1/2/4 ranks.
+- `example/fixed_ic`: mode `mclmc` (MAMS by default, `mams=0` for MCLMC) and `start=f32:FILE:k` (a snapshot of an
+  earlier chain). On the 1000 Mpc/h fixed-IC mock (d = 262145) MAMS with L = 4 sqrt(d) converged at about 4 times
+  the ESS per CPU-hour of collapsed Gibbs; with L = sqrt(d) it did not mix (README, `docs/MARGINALIZED_BIAS.md`).
+
+### ReACT and HMcode-2020: redshifts of the tables in parallel; nDGP crash fixed
+- `nonlinear = react` with `model = dgp` crashed: the nDGP fifth force kept functions of a spherical-collapse model that
+  was destroyed after the setup. The model is now owned by the fifth force (`PowerSpectrumReACT.cpp`).
+- The reaction table and the HMcode-2020 P_NL/P_L table compute their redshifts in parallel (OpenMP, one redshift per
+  thread); an exception in a thread is rethrown after the loop. The P(k) callbacks given to `HMcode2020` must be thread
+  safe (`HMcode2020.h`).
+- Test (`test_react_physics`): nDGP through the solver, and P_NL with all threads equal to P_NL with one thread.
+
+### MCMC: microcanonical samplers MCLMC and MAMS (MCMC/MCLMC.h)
+- Header-only `run_mclmc` with the potential, recorder and `HMCExecution` hooks of `run_hmc`: isokinetic dynamics with
+  the minimal-norm (McLachlan) integrator. `MCLMCAdjustment::Unadjusted` is MCLMC (Robnik et al. 2023; Robnik & Seljak
+  2024): partial velocity refresh after each step, step size tuned to a target energy-error variance per dimension
+  (the mean, not a typical value: the end of warmup rescales the step for the heavy tail). `MCLMCAdjustment::Metropolis`
+  is MAMS (Robnik, Cohn-Gordon & Seljak 2025): full refresh per trajectory, accept/reject on the energy error, dual
+  averaging to acceptance 0.9. L defaults to sqrt(d) and is adapted to sqrt(sum Var z) at the end of warmup.
+  Fixed preconditioner (operator block + diagonal parameters), reflection at parameter bounds.
+- The unadjusted sampler can be biased in slow directions although the per-dimension energy error is small: in a
+  262144-dimensional field-level problem (FieldLevel, bias-marginalized cubic model) EEVPD 1e-5 and 1e-6 biased the
+  amplitude by ~30%, while MAMS and a 4x smaller fixed step agreed with a Gibbs sampler. The README says so.
+- Tests (`MCMC/tests/test_mclmc.cpp`, 44 checks): moments of a 60-dimensional Gaussian (variances over 5 decades) with
+  operator and diagonal preconditioners and without, a reflected half-normal parameter, the tuned EEVPD, the adapted L,
+  reproducibility and argument checks. No MPI test yet; no checkpoint/restart.
+- Documentation: `MCMC/README.md`, manual section "Microcanonical samplers" (chapter 38), website inference page.
+
+### TreePMCode: partner softening for CDM and baryons
+- CDM and baryons start from the same lattice, so every baryon starts on top of its CDM partner. With a force that
+  resolves the spacing (softening 1/30) the pair was a harmonic oscillator ~160 times faster than the fluid's restoring
+  force: each baryon locked onto its partner. LCDM, 256^3 of each species in 512 Mpc/h: P_b / P_c = 1.000 from z = 3 on
+  (linear 0.974-0.99), and the total CDM+baryon P(k) 2.6% above a one-fluid run at z = 0 (the baryons caught up early).
+  With a fifth force on the CDM (coupled quintessence, FDS) the split it builds up was lost, and on the plane wave with
+  40 fixed steps the run became unstable.
+- New parameter `softening_bc` (default 0.5 mean spacings, Plummer-equivalent): the softening of the force between a
+  particle and its partner (ID +- N); all other pairs keep `softening`. Implemented as a correction to the tree force
+  (the difference of the two softened pair forces; the partner is among the sources within the cutoff). Softening all
+  CDM-baryon pairs instead was tried and rejected: it suppressed the baryons at k ~ 1 / spacing (the total 3-4% low at
+  k = 0.2 h/Mpc for 64^3 in 512 Mpc/h) and made the species differ in LCDM.
+- Validation: plane wave with softening 1/30 and coupled quintessence beta = 0.3: D_b / D_c = 0.7814 (linear 0.7848;
+  without the fix unstable, 0.19-0.45); LCDM species together to 1e-16. 64^3 in 512 Mpc/h: P_b / P_c within 0.2% of
+  linear for LCDM at z = 3-0 and for FDS c' = 0.1 at z = 3 and 1 (1% weaker split at z = 0), total = one-fluid to
+  < 0.4%. 256^3: P_b / P_c = linear to 1e-3 (k < 0.25 h/Mpc), total = one-fluid to 1e-4. New test
+  `test_two_fluid_resolved` (`testtreepm twofluid`). README section "CDM and baryons: the partner softening".
+- README: set `OMP_NUM_THREADS=1` with one MPI task per core (the code is built with OpenMP).
+
+### TransferProviders: no extrapolation in time
+- A query of a tabulated transfer provider (FML tables, CAMB, CLASS) at a scale factor outside the tables is now an
+  error with both range policies (`TransferProvider::check_scale_factor`); `SourceExtrapolation` extrapolates in k only.
+  It used to return the value at the end of the tables, so one-fluid initial conditions at a z_ini before the tables
+  silently got the amplitude of the earliest table (TreePMCode from z = 49 with tables to z = 39: P(k) 55% too large).
+  Two-species initial conditions already checked this.
+- SimulationCode, the two places that read the tables outside their range on purpose: the diagnostic column D1_Tk(a,k)
+  of `gravitymodel_*.txt` is NaN outside the tables (the growth factors start deep in the radiation era; it used to
+  repeat the end values), and the massive-neutrino growth D1mnu(k, a) and the neutrino source of the growth ODE clamp
+  the scale factor to the tables explicitly (the growth can start before the tables while the neutrinos are
+  relativistic, and an ODE step can end just after them), with the same values as before.
+- `tests/regression/cases.py`: `BASE` has the `ic_axion_*` parameters, which `all_parameters_must_be_in_file = true`
+  requires with `ic_type_of_input = internal` or `tables` (`check_initial_conditions.py` and
+  `check_internal_transfers.py` failed at their first such case).
+
+### Documentation
+- SimulationCode `SPECIES.md`: the baryon-CDM split with COLA and a fifth force on the CDM (FDS c' = 0.1, 2x grid:
+  56% of the linear split at z = 0; the CDM+baryon P(k) not affected). AMRCode README: the tables must reach zini; the
+  large-scale coupled-quintessence split may be partly discreteness (untested). TransferProviders and
+  InitialConditions READMEs: the range policies.
+- The book: chapters 15 (range policies), 23 (TreePMCode partner softening, validation, OpenMP) and 24 (two species
+  and the force grid). The website: TreePMCode page (new section "CDM and baryons: the partner softening") and the
+  SimulationCode page (two species, tables only extrapolated in k).
+- DEVELOPMENT_BACKLOG.md: items 62 (AMRCode split: discreteness?) and 63 (PM/COLA split with a fifth force).
+
+### SimulationCode: SuperEasy massive neutrinos
+- New `force_supereasy_massive_neutrinos` (default false): massive neutrinos from the SuperEasy linear response of
+  Chen, Upadhye & Wong 2021 (arXiv:2011.12504, eq. 3.20), delta_m = (1 - f_nu) / (1 - f_nu sum_i w_i k_FS,i^2 /
+  (k + k_FS,i)^2) delta_cb, in the force and in the growth factors (as their eq. 4.1). No transfer functions: works
+  with `ic_type_of_input = powerspectrum`. Several masses with appendix A (`SIMCODE::NEUTRINOS::SuperEasyResponse`,
+  src/Neutrinos.h).
+- Only one massive neutrino option: it is an error together with `force_linear_massive_neutrinos`,
+  `particle_neutrinos` or `force_nbody_gauge`.
+- `test_models`: the response against eq. 3.19, the matrix solution of appendix A, k_FS and the limits, and the growth
+  factors without transfer functions. `tests/check_supereasy_neutrinos.py`: 0.4 eV from z = 19, P_cb(z = 0) within
+  0.44% and P_m(z = 0) within 0.98% of `force_linear_massive_neutrinos` (the neutrino effect on P_cb: up to 10%), on
+  1 and 2 MPI tasks; the conflicting options are refused.
+
+### FieldLevel: fewer FFTs in the Eulerian bias operators
+- `EulerianBias`: each input is transformed once and each output once. delta, its Laplacian and the K_ij share one
+  r2c (as do the D_ij X of O_td); the reverse pass sums all filtered terms in Fourier space before one c2r. The
+  band masks and kernels are tabulated per Fourier mode at construction. K_22 = -K_00 - K_11 and D_22 = -D_00 - D_11
+  (the diagonal kernels n_i^2/n^2 - 1/3 sum to zero), saving one transform each way.
+- New `EulerianBias::evaluate_fourier(grid, w)` and `pullback_fourier(cotangent, w, grid)` take and return the
+  matter field in Fourier space; `DistributedEulerianLPTModelT` uses them, removing a c2r/r2c pair in each direction.
+  The real-space `evaluate`/`pullback` are unchanged in meaning.
+- Operator-mesh FFTs per gradient: quadratic 34 -> 14, cubic 58 -> 26. Gradient time on a 1 Gpc/h box (product
+  mesh 96, density mesh 192, 8 MPI tasks): cubic 1.17 -> 0.99 s, quadratic 1.04 -> 0.92 s; with product mesh 192
+  and density mesh 384 (cubic): 5.60 -> 4.67 s on 16 tasks, 3.52 -> 2.96 s on 32. Of that, the Fourier hand-off and
+  K_22/D_22 give about 1% at product 96 and 3% at 192; the rest is the one-transform-per-input change. Values and gradients
+  agree with the previous code to 12 significant digits (rounding only; order 2 is no longer bit-identical to
+  upstream). Eulerian bias, marginalized bias, Eulerian LPT, compact Eulerian LPT, metric and fixed-IC tests pass
+  at 1, 2 and 4 ranks.
+
+### FieldLevel: cubic Eulerian bias; bias prior on amplitude-scaled coefficients
+- `EulerianBias<Grid, Order>` (`EulerianBias.h`; `QuadraticBias` = order 2, `CubicBias` = order 3). Order 3 adds
+  delta^3, delta K^2, tr K^3 = K_ij K_jk K_ki and the time-derivative operator O_td = 8/21 K_ij D_ij[delta^2 - 3/2 K^2]
+  (D_ij = d_i d_j / d^2 - delta_ij / 3 without band cut; Mirbabayi, Schmidt & Zaldarriaga 2015), all mean-subtracted
+  and built from the band-filtered evolved delta, with their reverse (adjoint) pass. Products of three band-limited
+  fields reach 3 Lambda; the existing requirements (Lambda <= k_N / 2, likelihood cutoff <= matter cutoff) keep the
+  aliased modes outside the likelihood.
+- `DistributedEulerianLPTModelT<Grid, BiasOrder = 2>` (`NBias` = 4 or 8 bias parameters, names `b_delta3`,
+  `b_delta_K2`, `b_K3`, `b_td`) and `BiasMarginalizedPosterior<Grid, BiasOrder = 2>` (all `NBias` coefficients
+  integrated out); `PosteriorFieldMetric`, `fixed_noise_posterior` and `sample_bias_marginalized` take the order too.
+  Order 2 is the default and unchanged (bit-identical results). `EulerianCheckpoint.h` remains order 2 only.
+- `BiasMarginalizedPosterior::set_bias_scaling(powers, index)`: the Gaussian bias prior is put on
+  c_a = theta[index]^powers[a] b_a (e.g. sigma8-scaled coefficients: powers 1, 2, 2, 1, and 3 for the cubic
+  operators), which removes the prior volume theta^-sum(powers) that priors on b_a put on the amplitude. An exact
+  reparametrization of the bias columns, with gradients.
+- `test_eulerian_bias`: order 3 against order 2 for the quadratic columns, cubic columns against analytic wave-pair
+  sums (2e-13), O_td = 0 for a plane wave, Richardson-extrapolated finite differences of all 8 columns (1e-9),
+  linearity and the mean-subtraction transpose of the reverse pass; serial, slabs and pencils (104 / 302 / 400
+  checks at 1 / 2 / 4 ranks).
+- Motivation: on a 1 Gpc/h HOD mock with known initial conditions (b1 = 2.3, z = 1, kmax = 0.1 h/Mpc, free phases),
+  quadratic bias gives a convex sigma8 log-likelihood (the posterior is pushed to the prior edges); with cubic bias
+  it is concave (fixed-sigma8 thermodynamic integration against a model mock).
+
+### SimulationCode: N-GenIC / 2LPTic `Nsample` for the initial conditions
+- `ic_ngenic_nsample` (default 0: all modes): as `Nsample` of N-GenIC / 2LPTic, the random numbers of all the modes of
+  the `ic_nmesh` grid are drawn but only the modes with all |k_i| <= Nsample/2 are kept (a cube in k-space, their
+  `SphereMode = 0`). With `ic_nmesh` = their `Nmesh`, `ic_random_field_backend = "ngenic"`, `ic_random_generator =
+  "GSL"` and the same seed this gives their initial conditions also when `Nmesh > Nsample`.
+
+### Domains: the default particle domain and the decomposition of grids
+- `FML::domain` is renamed `FML::default_particle_domain` (with `set_default_particle_domain` /
+  `get_default_particle_domain`): the default domain of particle sets and particle methods. The old names
+  (`FML::domain`, `FML::set_domain`, `FML::get_domain`) are removed. Grids have their own decomposition: `decomposition()` on `FFTWGrid` (the uniform slabs),
+  `PencilGrid` / `CPencilGrid` (`get_domain()` keeps the pencil geometry), `MPIGrid`, `MPIMultiGrid` and
+  `AdaptiveMPIGrid`; `FML::GRID::particle_domain_of(grid)` is `grid.decomposition()`. `make_grid` takes the decomposition
+  explicitly (no default). `PencilDomain::particle_domain()` is removed.
+- A `Domain` has one representation per partition: `P0 x 1` pencils are stored as the `SlabDomain` with the same edges;
+  `Domain::pencils()` views a Slab as `P0 x 1` pencils (`pencil_px()`, `pencil_py()` work for both);
+  `FML::same_partition(a, b)`.
+- Particles and grids on different partitions: P(k) of particles (`compute_power_spectrum` with the domain of the
+  particles, the multipoles of `MPIParticles`) and `KickDriftKickNBodyStep` deposit and kick locally on the same
+  partition and otherwise with the deposit / interpolation for any domain (`particles_to_fourier_grid_any_domain`, new,
+  and `KickParticlesAnyDomain`, new), e.g. for particles on a Peano-Hilbert domain; the same results to round-off
+  (`tests/test_coupling_any_domain`).
+- FoF: one implementation, `FoFDomain.h` (any box domain); `FriendsOfFriends(part, ...)` calls it with the default
+  particle domain. The original slab implementation in `FoF.h` (~820 lines) is removed (the same catalogue and FoF IDs,
+  the same speed). The buffer-edge warning is printed also when `FoF_verbose` is false, as the slab version did.
+- `MPIPeriodicDelaunay`: one mode, on the domain of the particles (`DomainBuffer`); the default constructor uses the
+  default particle domain (resolved in `create`). The slab mode (~300 lines, `get_dx_buffer()`) is removed (the same
+  Voronoi volumes to 1e-13, the same speed).
+- `FML::xmin_domain` / `FML::xmax_domain` are removed: they only described slabs, and the default particle domain is
+  now the only record of the decomposition (`get_default_particle_domain()` no longer gathers them; it returns
+  `default_particle_domain`). The local region of a task on a Slab or Pencil domain is `Domain::box(task)` (new, with
+  `is_box()`); ownership tests use `domain.contains(FML::ThisTask, pos)`. Code that assigned `xmin_domain` /
+  `xmax_domain` calls `set_default_particle_domain(FML::Domain::slab(x_min, x_max))` instead. The library (GlassIC,
+  SphericalOverdensity, the void finders, SPH, PhaseSpaceHaloFinder, the GADGET and RAMSES readers, DTFE, sheet
+  interpolation, `ANALYSIS::redistribute_particles`, `append_periodic_slab_ghosts`, the SimulationCode lightcone) uses
+  the domain; several slab / pencil branches merge into one.
+- Tests: `test_grid_decomposition` (new), `test_coupling_any_domain` (new), normalisation and `box()` checks in
+  `test_domain`.
+
+### SimulationCode: the short-range force is removed (TreePMCode replaces it)
+- `force_short_range` (PM + P3M/TreePM at a common time step, N-body and COLA, backlog item 47) is removed with its
+  settings, the GravityModel hooks (`GeffOverG_highk`, `short_range_comoving_range`, `short_range_screening_active`,
+  `compute_force_for_step`, `kick_short_range`), the tests and drivers (`test_short_range_force`,
+  `test_gravity_short_range`, `test_short_range_simulation`, `benchmark_short_range_dynamics`, the `short_range*.py`
+  regressions) and the docs (`SHORT_RANGE.md`, `COLA_SHORT_RANGE.md`, `SHORT_RANGE_RESULTS.md`, `DYNAMICS.md`).
+  TreePM simulations are `TreePMCode/`. A parameter file with `force_short_range = true` stops with a message saying
+  so (`false` is accepted and ignored). Without it the code is unchanged: the regression cases give identical results.
+- Kept in the library: the clustered-force experiment and the frozen reference runs of the removed implementation
+  (`ShortRangeGravity/tests/`). `scripts/fds_vs_lcdm_simulations.py` loses `--short-range`. Book (chapters 22-25)
+  and website updated.
+
+### ShortRangeGravity: relative opening criterion and the quadrupole trace in the octree
+- `Octree.h`: `TreeOptions::criterion = Opening::relative` (GADGET-2's relative criterion: a node's force times
+  (l/r)^2 at most `relative_tolerance` times the target's previous |acceleration|, passed to `compute(targets,
+  &reference)`; nodes crossing the cutoff need their whole force below it; geometric without a reference). Accepted
+  nodes add the trace of their quadrupole (the short-range potential is not harmonic: without it the monopole biases
+  the force low by order (l/r_s)^2). Test `relative_opening` in `test_short_range` (error percentiles and bias on a halo).
+
+### TreePMCode: the SimulationCode TreePM reference
+- `ic_gadget_file` (start from a GADGET file), `nsteps_between_outputs`, `pofk_assignment`, `opening_criterion` /
+  `relative_tolerance`; `parameterfile_simcode_reference.txt`. Against `ShortRangeGravity/tests/simcode_reference`:
+  the frozen reference does not deconvolve the CIC window (SimulationCode's default `force_deconvolve_window = false`),
+  which TreePMCode reproduces to 0.3% with `deconvolve = false`; with the window deconvolved both codes are independent
+  of the split and agree (TreePMCode 1024 steps vs SimulationCode with `force_deconvolve_window = true`: 0.11% for
+  k <= 1 h/Mpc at z = 0). See TreePMCode/README.md.
+
+### TreePMCode: a GADGET-like TreePM N-body code
+- New `TreePMCode/` (`treepm`), separate from AMRCode: particles on a Peano-Hilbert domain (rebuilt every step), the
+  Gaussian force split of ShortRangeGravity (PM long range on a slab grid, monopole octree or cell list short range
+  with cubic-spline softening), the models, IC and outputs as AMRCode (LCDM, CQ/FDS, covariant dark scattering, CDM and
+  baryons as two sets of particles). `timestep_method = fixed` (common KDK steps) or `gadget` (GADGET-2: PM step from
+  MaxRMSDisplacementFac / MaxSizeTimestep, individual short-range steps sqrt(2 eta eps / |a|) in power-of-two bins,
+  forces of the active particles only). Tests: blob force, Zel'dovich plane wave, two fluids, GADGET steps.
+
+### Interpolation: grids to particles on any domain
+- `DistributedDeposit.h`: `interpolate_from_partitioned_mesh` and `interpolate_grids_to_particles_any_domain`, the
+  inverse of the any-domain deposit (each task gathers the cells its particles' stencils touch, in passes of
+  x-slices). Same as `interpolate_grid_to_particle_positions` for slab particles; tests in `test_distributed_deposit`.
+
+### ShortRangeGravity: ghosts on a Peano-Hilbert domain
+- `SlabGhosts.h`: `exchange_peano_hilbert_ghosts`, and `exchange_domain_ghosts` for a PeanoHilbert domain (coarse
+  cells at least the cutoff wide, the ranks owning each). Test against the replicated direct sum in `test_short_range`.
+
+### AMRCode: RAMSES coarse steps
+- `timestep_method = ramses` (`courant_factor`, `max_da_over_a`): adaptive coarse steps as RAMSES' newdt_fine (Courant
+  and free-fall time per level, da/a per step); `fixed` (default) unchanged.
+
+### AMRCode: covariantised dark scattering
+- `gravity_model = CovariantDarkScattering` (`ds_w`, `cds_alpha`), as SimulationCode's: wCDM background and the CDM drag
+  alpha a^3 / (Omega_c0 E) (one fluid: f_c times it; `particle_baryons`: the CDM only), the dark energy at rest.
+  Transfer tables checked for the model and its parameters. Tests in `testamrnbody cq` and `twofluid`.
+
+### AMRCode: the Fading Dark Sector / coupled quintessence
+- `gravity_model = FadingDarkSector` (`fds_c`, `fds_cprime`) and `CoupledQuintessence` (`cq_lambda`, `cq_beta`): FML's
+  coupled-quintessence background (`Cosmology/Background`), the one-fluid G_eff/G and varying CDM mass in the Poisson
+  source, and the CDM velocity term (friction, integrated exactly in the kicks), as SimulationCode. No field solve.
+  `ic_growth = model | LCDM` for the input P(k). `LCDM` in `AMRNBody.h` is now `Cosmology` (alias kept).
+- Test `testamrnbody cq` (in `make run`); AMRCode and its tests now link Spline, ODESolver and NumericalMethods.
+
+### AMRCode: CDM and baryons as two sets of particles
+- `particle_baryons = true`: CDM and baryon particles (`AMRParticle::species`) with IC from the CDM and baryon transfer
+  functions (`transfer_source = tables | camb | class`, `transfer_file`, `baryon_lattice = same | offset`), as
+  SimulationCode's `particle_baryons`. Species-weighted density and refinement (`SpeciesWeights` in
+  `assign_mass_to_leaves`, `count_particles_in_leaves`, `refine_on_particle_count`); per-fluid kick factors
+  (`Fluid::CB | CDM | Baryon` in `Cosmology`). Coupled quintessence / FDS: the CDM fifth force from a second Poisson
+  solve of the CDM density and the CDM friction; the baryons gravity only.
+- `transfer_file` also for one set of particles; `OmegaR` parameter (default from the tables). P(k) of CDM, baryons
+  and CDM+baryons; GADGET files per species.
+- Test `testamrnbody twofluid` (in `make run`). One-species output unchanged (bitwise).
+
+### NBody: the `discrete_4pt` Green's function is the 5-point Laplacian stencil
+- `force_greens_function_kernel = discrete_4pt` was -1/D4^2 with the 4-point gradient D4, which vanishes at the
+  Nyquist frequency: the potential of the modes near it was up to ~6000 times too large and simulations with this
+  kernel blew up (P(k) -99% at z = 0 in backlog item 59; -81% at k = 0.1 h/Mpc in a 64^3, 250 Mpc/h test). It is now
+  the standard 4th-order stencil, D^2 = -(15 - 16 cos(k dx) + cos(2k dx)) / (6 dx^2), the 4th-order counterpart of
+  the 3-point stencil of `discrete_2pt`; it vanishes only at k = 0 and k^2|G| <= 1.85. In the 64^3 test P(k) is now
+  within 0.1% of the continuous kernel to k = 0.3 h/Mpc (`discrete_2pt`: +8.5%). The finite-difference force with
+  stencil order 4 uses the same Green's function (still equal to the Fourier force to 1e-15). `test_nbody` checks the
+  stencil, its bound at the Nyquist frequency and the plane-wave force sin(kx) D4/L5.
+
+### SimulationCode: regression test of the PM settings
+- `tests/check_pm_settings.py` (1-3 minutes) runs the quick 64^3 cases of the PM settings study (backlog item 59):
+  the baseline, the two recommended force settings (2x CIC grid; TSC + interlacing 2 + deconvolution on the 1x grid),
+  the NUFFT, FastPM stepping on a 2x grid, the discrete_4pt Laplacian and the lattice-calibrated early force, each
+  against a converged run of the code (3x grid, PCS + interlacing 2, 100 log steps, no COLA). It checks the converged
+  P(k) against stored values, the error of each setting against the stored error (0.5%) and the ordering found in the
+  study. The pre-fix discrete_4pt Laplacian fails it. See `tests/README.md`.
+
+### FriendsOfFriends: relaxed FoF settings calibrated for coarse PM/COLA runs
+- `RelaxedFoFParameters::smooth_bin_edges(first, last, per_doubling)`: bin edges first 2^(k/per_doubling). The
+  defaults give 18 bins with the end points of FastPM's 6. The step in the linking length at each of the 6 bin edges
+  gives a +-10-30% sawtooth in dn/dM at 1-2 Mpc/h particle separation; the 18 bins reduce it to ~+-5% at the same
+  cost.
+- `RelaxedFoFParameters::pm_calibrated(Delta)`: the settings fitted to Gadget-4 FoF b = 0.2 halos for COLA with a 2x
+  CIC force grid and 40 steps at mean separations Delta = 0.98 and 1.95 Mpc/h: 18 bins, no velocity cut, l6 = 0.20,
+  l1(z) = l1 + 0.04/(1+z) with l1 = 0.22 (1 Mpc/h) to 0.20 (2 Mpc/h). This gives 2-3% in the counts above 20
+  particles and the matched masses at z = 0-1. The FastPM defaults (fitted at 0.3 Mpc/h) are off by -10 to +18%
+  there.
+- Documented in `RelaxedFoF.md` (new section) and at the `fof_relaxed_*` parameters (`Analysis/Halos.h`). Tested in
+  `tests/test_relaxed_fof.cpp`.
+
+### Documentation: PGD fitting formulae, FoF halo IDs, redshift-space velocities
+- `PGD/PotentialGradientDecent.h`: the paper's fitting formulae (FastPM, 0.3-1 Mpc/h) do not apply to COLA runs. At
+  1 Mpc/h they give a 2-4 times too large alpha, and at 2 Mpc/h a negative k_s. The header now gives the values
+  calibrated against Gadget-4 and EuclidEmulator2, and notes that halos should be found before PGD.
+- `FriendsOfFriends/FoF.h`: the FoF ID stored in the particles is the group's `id`. It is numbered before the
+  nmin cut, so it is not the index in the returned list.
+- `SimulationCode/VELOCITY_DISPERSION.md` (new): PM/COLA halos at 1-2 Mpc/h have 0.37-0.72 of the virial velocity
+  dispersion, so P0 in redshift space is 8-17% too high at k = 0.3 h/Mpc. A PGD-like velocity kick does not fix
+  this. Raising the halo dispersion to c sigma_Evrard(M) does, with c(a) = 1.1 - 0.3a at both resolutions. With
+  relaxed FoF halos at z = 0 this gives P0 and P2 within 1-2% of Gadget-4 up to k_Ny/2. The limits are 2 Mpc/h at
+  z >= 0.5 and k > 1 h/Mpc at z = 1. The note gives the measurements and how to implement it (not implemented yet).
+
+### FieldLevel: analytic bias marginalization and a free-IC sampler comparison
+- `MarginalizedBias.h`: `BiasMarginalizedPosterior` integrates the four Eulerian bias coefficients out exactly
+  (unbounded Gaussian priors, fixed noise), with gradients through the new
+  `DistributedEulerianLPTModelT::pullback_columns`, exact conditional bias draws and the HMC driver
+  `sample_bias_marginalized`. `FixedNoiseLinearBiasLikelihood` exposes `gram()` and `reference()`.
+  Test `test_marginalized_bias` (finite differences, Gaussian identities, slab/pencil MPI).
+- `validation/galaxy/reparametrization`: joint vs (b_delta*sigma8, sigma8) vs bias-marginalized HMC on the
+  joint-pilot target. All gates fail: chains lock into separate posterior modes. Marginalization improves
+  within-mode mixing (b1*sigma8 single-chain ESS ~10x on two of four datasets); the reparametrization does not.
+
+### FieldLevel: one LPT implementation, separable assignment sums, survey/catalog fixes
+- The serial `Model` is a single-rank front end over the distributed linear/LPT models (`SerialModel.h`;
+  `Framework.h` = `FrameworkCore.h` + distributed models + `Model`). Its former FieldLevelBAO-engine backend is
+  the test-only independent reference `tests/ReferenceModel.h`. Nested `Model::Layout`, `Reconstruction`
+  and `LinearConditional` are namespace-scope `FieldLayout`, `Reconstruction`, `LinearConditional` (aliases
+  kept). Shared `DETAIL::DistributedExecution` replaces four copies of the Execution controls/HMC code.
+- LPT deposition and reverse use separable tensor-product sums: a 2LPT posterior evaluation is 4.2x faster
+  than before the audit (64^3/128^3: 2.23 -> 0.53 s); results change at round-off, and LPT, Eulerian and
+  serial-Model checkpoint identities are versioned.
+- Survey observations round-trip-check Hermitian symmetry on the first prediction only
+  (`validate_every_prediction(true)` for every call). `PeriodicCatalog` adds `weighted_rows`;
+  `number_density` counts positive-weight rows.
+
+### FieldLevel: audit fixes (faster assignment, posterior metric, checkpoint pruning)
+- Particle assignment (`DistributedAssignment.h`, used by LPT and PM) accumulates owned mesh nodes densely and
+  exchanges only nodes owned by other ranks; slab/serial ownership is a key-range test. The LPT model deposits
+  and reverses whole z-rows (`add.row`, `row()`), with register accumulators and one exp/sqrt per kernel tap.
+  Outputs are bitwise unchanged on 1, 2 and 4 ranks; a 2LPT posterior evaluation is 3.4-3.7x faster
+  (64^3 particles, 128^3 mesh: 2.30 -> 0.62 s).
+- `map(posterior, white, p, MAPOptions)` uses the posterior's field metric. It previously failed to compile for
+  `DistributedEulerianLPTModelT` and ignored the posterior noise policy.
+- The linear, LPT and serial models' field metric (HMC mass, MAP preconditioner) uses the posterior's actual
+  Gaussian noise (fixed, indexed or volume-rescaled) instead of the last scalar. Default policy unchanged;
+  checkpoints of non-default policies on these models get a new identity.
+- Checkpoint saves delete superseded generations except the one just replaced
+  (`CheckpointOptions::keep_previous_generations` keeps all). Previously every generation was kept.
+- New `tests/test_metric_noise_policy.cpp`; pruning checks in `test_framework_checkpoint_mpi.cpp`.
+
+### StepFromBigBang: initial conditions by stepping from the Big Bang (new module)
+- `FML/StepFromBigBang` (header only): particles start on the lattice with the Zel'dovich displacement and velocity
+  at a ~ 0 and are moved to the initial redshift with steps that are exact for the LPT growing mode for any step size.
+  The steps use only the force identity of the growing mode (G = sum c_n D^n Psi_n, c_n = n(2n+1)/3 in EdS), so they
+  follow the growing mode of the particle system with the force used, not continuous LPT, and there is no aliasing.
+  Schemes:
+  - `bullfrog`: 2LPT-exact, one force per step.
+  - `lpt3` (new): 3LPT-exact including the transverse term in the first step (forces at s1 = 7/54 D1 and
+    s2 = 7/18 D1 in EdS, a 4x4 root solve in general), two forces per step; the first step needs a third at its end for the
+    velocity (3 forces for one step, 2n for n > 1).
+  - `hybrid`: scale-dependent FastPM steps, then BullFrog at a reference k.
+- The third-order force splits as F3[Psi1^3] = 6 Psi3a + 21/5 Psi3b + 7 Psi3c and 2 F2[Psi1, Psi2] = 9/5 Psi3b
+  (measured with the exact particle force; it is the split implied by the D3b equation of `LPTGrowthFactors`). This
+  makes `lpt3` work for any GR-like growth history, including a start in the radiation era.
+- `Forces.h`: exact NUFFT, sheet-interpolation and PM force callbacks, the growth model of a `Background`, and the
+  one-call `generate_particles_from_big_bang`.
+- `make_force_sheet`: the density from sheet interpolation of x − q (`particles_to_fourier_grid_sheet`), then the
+  force by NUFFT or by a mass-assignment kernel. With NUFFT for both it equals the exact force to 1.6e-6 and gives
+  the same steps. With PCS and deconvolution it is within 5e-4 (one step: 0.0518 against 0.0509 exact).
+  `make_start_particles` now shifts q with the lattice.
+- `interlacing_order` in `make_force_pm` and `make_force_sheet`: the force averaged over copies of the particles shifted
+  by fractions of a cell (`generate_interlacing_shifts`, as SimulationCode's `force_interlacing_order`). Sheet with
+  PCS on a 2x grid goes from 5.2e-4 to 2.1e-4 (one step 0.0512). Plain PM barely changes: its near-lattice error is
+  the lattice's discreteness, not aliasing.
+- Steps from the Big Bang against nLPT initial conditions (LCDM, z = 18, the particle spacing of List, Hahn & Rampf
+  2023): one BullFrog step beats 2LPT and 3LPT over the full band (0.13 against 0.34 / 0.32 of the beyond-Zel'dovich
+  displacement), one `lpt3` step beats 3LPT by 3x on large scales and 5-7x over the full band. `test_sfbb dump` takes
+  `PK_LCDM="L,z"` for an Eisenstein-Hu LCDM field. In the book, the README and on the website.
+- Fixed: `make_force_pm` with `deconvolve` divided out only the assignment window, not the interpolation window.
+  PCS on a 1x grid is now within 1.3e-3 of the exact force (4.4e-4 with `interlacing_order = 2`; one step 0.0517
+  against 0.0509 exact), as good as the sheet. On a grid finer than the particles the deconvolution amplifies the
+  lattice's discreteness at the grid Nyquist frequency (force 50% too large near the lattice); documented.
+- Fixed: `make_force_pm` and `make_force_sheet` interpolated the force without `communicate_boundaries()`, so the
+  ghost slices at the periodic boundary were stale. The sheet force with PCS seemed 5-7% off and plain PM 9-17%.
+- Tests (64^3, exact force; errors in the beyond-Zel'dovich displacement against 64 BullFrog steps, smooth field,
+  sigma = 0.3):
+  - `lpt3` 2.4e-2, 3.3e-3, 1.3e-3 against BullFrog 2.9e-2, 1.1e-2, 3.7e-3 at 2, 4, 8 forces, in EdS and for LCDM
+    with radiation from z = 1e6;
+  - linear-exact in LCDM;
+  - the scale-dependent steps are linear-exact per k in a toy f(R) model.
+- Found on the way:
+  - In the radiation era the first BullFrog step must treat the start as the Zel'dovich state (D1' is small, so the
+    growing mode's second-order velocity is not negligible); otherwise the convergence is first order.
+  - A PM force near the lattice differs from the exact force by 5-17% rms (0.5-3.4x the beyond-Zel'dovich
+    displacement over a step), so the IC phase should use the exact or the sheet force.
+- Not yet wired into SimulationCode.
+
+### SimulationCode: scale-independent COLA with massive neutrinos relativistic at the start
+- The frame kick of scale-independent COLA used `source_factor_1LPT(a, 0)`, which is 1 at k = 0 (neutrinos fully
+  clustering), while the frame's growth factor D1(a) at k = 0 is grown with `large_scale_neutrino_source_factor(a)`
+  (0.80 at z = 1500, 0.92 at z = 1000 for 0.1 eV: relativistic neutrinos do not cluster). The kick removed 8-20% more
+  acceleration than the drift added, and the runs did not converge: -3% in P(k, z = 18) at all k from z = 1000 with
+  10, 40 or 200 steps (plain FastPM and scale-dependent COLA: exact), a blow-up from z = 1e7. The kick now uses the
+  large-scale factor; 40 steps from z = 1000 agree with FastPM. Unchanged from z <~ 200 (the factor is 1 there;
+  regression suite bit-identical).
+- A warning when scale-independent COLA is used with neutrinos that are relativistic at zini: the k = 0 growth of the
+  frame differs from that of the modes in the box by 5-10% then, so it needs many steps (one step from z = 1000:
+  +5% to +14% in P(k)). Use scale-dependent COLA (the default) or start later.
+
+### SimulationCode: 2LPT/3LPT initial conditions with the model's growth factors, and dealiasing
+- The 2LPT and 3LPT displacements and velocities of the initial conditions used the Einstein-de Sitter growth factors
+  (D2 = -3/7 D1^2, ...), while the time stepping and the COLA frame use the model's D2(k, zini). The potentials are now
+  multiplied by D_n(k, zini) / D_n^EdS (new `NBODY::LPTInitialConditionsOptions` argument of
+  `NBodyInitialConditions` and `generate_species_from_delta_cb`), also for the 2LPT field stored for COLA. This matters
+  for early starts: one scale-dependent COLA step from z = 1e7 to z = 18 (0.1 eV neutrinos) had error 0.375 in the
+  beyond-Zel'dovich displacement relative to 64 FastPM steps; it is now 0.236, that of 2LPT at z = 18. For starts at
+  z ~ 20 the outputs change by ~1e-4 relative (the factor is 1.008).
+- New `ic_LPT_dealiasing` (default false): the 2LPT/3LPT sources are computed on a 3N/2 or 2N mesh
+  (`LPT::Dealiasing::Padding`), which reduces the error above to 0.138 (and 2LPT at z = 18 from 0.236 to 0.139).
+- Initial conditions reconstructed from a snapshot keep the Einstein-de Sitter 2LPT.
+
+### Cosmology: massive-neutrino perturbations with an exact quadrature of their metric source
+- The metric sources of the massive-neutrino distribution (the initial conditions and the Phi' and Psi terms of the
+  right hand side) are scaled so that their momentum quadrature, sum_i w_i q_i^2 eps_i (-dlnf0_i), is the exact
+  3 (I_rho + I_p) (`SpeciesPerturbation_MassiveNeutrinos::source_scale`). With the default 8 Gauss-Laguerre momenta the
+  sum was off by ~1e-5: the constraint equations saw a delta rho that did not follow the continuity equation, and the
+  mismatch stayed in delta_cdm as a k-independent offset (2e-5 at the start, growing to ~1e-6 of the late-time value).
+  The synchronous-gauge densities at early times and small k, ~(k tau)^2, were this offset: tables from z = 1e7 had
+  d_cb flat at 2e-5 and d_ncdm negative for k < 1e-3 h/Mpc until a ~ 1e-4 (0.1 eV). Now they follow the super-horizon
+  growth (d ~ a^2, d_ncdm/d_cb = 4/3) from a ~ 1e-5 at k = 1e-4 h/Mpc, as in LCDM (floor ~3e-9 before). The transfer
+  functions at late times change by <= 2.4e-5, the EBS regression values of the massive-neutrino models by up to
+  4e-5 (1e-4 for TE near a zero; reference updated for those two models). A converged SimulationCode run from z = 1e7
+  with such tables now agrees with a start at z = 50 (-0.68% / +0.09% at k = 0.008 / 0.03 h/Mpc against -0.66% /
+  +0.07%; with tables from z = 2000 it was +0.25% / +0.8%). Test: the initial delta_nu is 3 (1 + w) N_0 to 1e-16.
+- `ScaleDependentKick` uses `get_f_1LPT` again: the NaN that led to the finite difference came from the synchronizing
+  step not being recognized in a test build, not from the growth rate (backlog item 61).
+
+### SimulationCode: FastPM with a scale-dependent kick (experimental)
+- `timestep_scaledependent_kick = true` (FastPM): the density of the force of each kick is multiplied by a factor R(k)
+  so that every linear mode follows its own growth D(k, a) exactly for any step size (Zel'dovich-consistent at every k;
+  the drift is unchanged and the velocities between the kicks are effective ones, physical at the outputs). R(k) comes
+  from D(k, a) and the right hand side of the model's growth equation (G_eff/G(a, k) and source_factor_1LPT), so it
+  works for any G_eff(k, a), massive neutrinos and interacting dark energy (`src/ScaleDependentKick.h`). f(R) with
+  |fR0| = 1e-5 (linear, z = 49 to 0): one step within 0.015% for k <= 0.4 h/Mpc against -1.1% (k = 0.1) to -5.8%
+  (k = 0.7) for 5 plain FastPM steps; 0.1 eV neutrinos from z = 1e7: exact with one step (plain FastPM, 10 steps: -2 to
+  -7%). Nothing changes without scale-dependent growth or with the option off (regression suite bit-identical). Not
+  with velocity friction, the N-body gauge, COLA, baryons or neutrinos as separate particles, or a short-range force.
+
+### SimulationCode: massive neutrinos that are relativistic at the start
+Found by starting linear runs with massive neutrinos at z = 1e3 - 1e7 (1000 Mpc/h, 128^3, 0.1 eV linear neutrinos,
+P_cb at z = 18 against the internal Einstein-Boltzmann solver):
+- The growth factors took their initial growth rate from the transfer tables at the start and at k = 1e-4 h/Mpc. At
+  early times and large scales the tables hold the synchronous-gauge super-horizon mode, and the internal solver's not
+  even that before a ~ 1e-3 (rate ~ 0 or negative): D1 decreased at first, BullFrog refused to start at z >= 1e5 and
+  a converged run from z = 1000 was -9% at k = 0.008 h/Mpc (LCDM: -0.7%). Now, while the neutrinos are relativistic at
+  the start (<E/m> > 3), they are radiation as massless neutrinos in LCDM: the growth starts from the radiation-matter
+  growing mode, and before the tables begin they do not cluster (source factors 1 - f_nu(a), no linear neutrinos in the
+  force). Converged runs from z = 1000 and 1e7 now agree with LCDM and with a start at z = 50 (-0.65% at 0.008 h/Mpc).
+- Back-scaled initial conditions only need the tables from where <E/m> falls below 3, so a start at z = 1e7 can use
+  tables from z ~ 2000 (the internal solver's tables started at z = 1e7 are wrong at k < 1e-3 h/Mpc up to a ~ 0.01).
+- Unchanged for runs where the neutrinos are not relativistic at the start (the regression suite is bit-identical).
+
+### Interpolation: interlacing with rank-1 lattices of shifts (any order below 64)
+- `generate_interlacing_shifts` has every order 3 <= M < 64 in 2D and 3D that the half-cell and sub-lattice schemes
+  do not have (3, 5, 6, 7, 9, 10, ...): the rank-1 lattice s_j = (j g / M mod 1) dx with a tabulated generator
+  (`rank1_interlacing_generator`, chosen for the smallest aliased power in the worst direction). Alias n is then
+  cancelled unless n.g = 0 mod M, which also removes the even images (n = (2,0,0), ...) that no half-cell scheme
+  can. Density error of PCS for k < k_Ny/2 (deconvolved): 1.1e-4 with 2, 4 or 8 grids, 6.5e-6 with 64, 6.4e-7 with
+  7 and 5.4e-8 with 13 grids. The existing orders keep their shifts (all regression cases bit-identical).
+- The comments of `generate_interlacing_shifts` and of `force_interlacing_order` now say which aliases each order
+  cancels and which it leaves (the all-even n survive every half-cell scheme, 8 included).
+- SimulationCode: `force_interlacing_order` and `force_early_interlacing_order` accept 1 to 63 (above that powers of
+  2 and cubes); the early order is now checked when the parameters are read. New regression case
+  `interlaced_force_rank1` (7 grids).
+- Tests: `test_grid_tools` checks A(n) of every rank-1 order and the density error of orders 3, 7, 13 and 16;
+  `test_interlacing_offset` also compares orders 3, 7 and 13 with explicit shifts.
+
+### SimulationCode: force interlacing with sheet interpolation
+- `force_interlacing_order > 1` is now allowed with `force_density_method = sheet`: the sheet tracers are assigned with
+  `force_density_assignment_method`, so interlacing removes their aliasing as for the particles. Used for the one-step
+  BullFrog start from z = 1e7 (sheet, PCS, interlacing 2, deconvolution).
+
+### SimulationCode: starting at high redshift (forward initial conditions, massive neutrinos)
+Found by starting linear runs at z = 1000 (8000 Mpc/h, 128^3) and comparing P_cb(k, z = 0) with the internal
+Einstein-Boltzmann solver (SPECIES.md, "Starting at high redshift"):
+- FastPM and BullFrog with massive neutrinos: the force of the linear mode in their kick factors (Gf) used OmegaM, while
+  the growth history they are built from uses rho_m(a) with the neutrino energy density and the neutrino source factor
+  of the large-scale growth. The two differ while the neutrinos are relativistic, and the steps did not converge to the
+  dynamics (+9% in P(k, z = 0) from z = 1000, the same with 400 steps). Gf now uses `Cosmology::Omega_m_a3(a)` times
+  `GravityModel::large_scale_neutrino_source_factor(a)`: -0.07% / +0.16% at k = 0.001 / 0.01 h/Mpc, as without
+  neutrinos.
+- The growth-factor ODE with massive neutrinos failed (`ODESolver::solve` ... failure) for transfer tables starting at
+  z ~ 2000: the power-law extrapolation of the transfer functions above k_max (`TabulatedTransferProvider`) had a pole
+  when the neutrino transfer function crossed zero at k_max - 0.1 dex. The slope is now limited to [-4, 2].
+- `LPTGrowthFactors`: a start that cannot be moved into the radiation era (massive neutrinos, a/a_eq ~ 1.7) used the
+  EdS rate dlnD1/dlna = 1; it now uses the exact rate (3y/2)/(1 + 3y/2) of D1 = 1 + 3y/2 for y < 10 (and the series of
+  the growing modes for y < 0.9 instead of 0.5).
+- Linear massive neutrinos with back-scaled initial conditions: delta_nu = delta_cb(zini) D(k,z)/D(k,zini)
+  T_nu(z)/T_cb(z) (the code's linear CDM+baryons, as in the growth equations used for the back-scaling) instead of
+  delta_cb(zini) T_nu(z)/T_cb(zini). Forward initial conditions are unchanged. The code warns when the neutrinos are
+  relativistic at zini without `force_neutrino_energy_density` (-12% at k = 1e-3 h/Mpc from z = 1000 without it, -0.07%
+  with it).
+- `force_nbody_gauge` with back-scaled initial conditions is refused for all inputs (it was only for camb): the source
+  added the growth from radiation and GR on top of the back-scaling (+137% at k = 1e-3 h/Mpc from z = 1000).
+- BullFrog with the N-body gauge source or linear neutrinos stopped on an assertion (its first force is in the middle of
+  the first step); the initial density field is now stored from the particles before the first step.
+- A warning for steps with dlog(a) > 0.25 at z > 50 with the N-body gauge source (100 steps linear in a from z = 1000:
+  +8% to +24%).
+- Regression: all cases without massive neutrinos are bit-identical; the six neutrino cases change by up to 1e-3 in P(k) (the Gf and growth
+  initial-rate fixes; the neutrino growth at k = 10 h/Mpc, beyond the tables, changes where it is ~1e-8).
+
+### SimulationCode: the lattice-calibrated Green's function (experimental)
+- `force_lattice_greens_function = true` multiplies the Green's function by (1 - E)/(T - E), with T(k) the linear
+  response of the PM force for particles on the initial lattice, computed in closed form from the assignment, kernels,
+  deconvolution, grid factor, lattice offset and interlacing (`FML/NBody/LatticeGreensFunction.h`,
+  `ForceOptions::lattice_greens`). The linear force is then exact while the particles are close to the lattice: in a
+  linear test (sigma8 = 0.01, 20 FastPM steps z = 19 -> 0) P/P_lin - 1 at k_Ny/2 is +0.02% for plain PCS on a 1x grid
+  (-84% without, -0.08% with interlacing + deconvolution at twice the cost), +0.07% for CIC with the lattice offset by
+  half a cell, +0.4% for CIC on a 2x grid (-18% without). No extra run time; for force grids finer than the particle
+  grid the factor is tabulated on the particle modes of the local slab (at most 1/m^2 of the force grid in single
+  precision). Options: `force_lattice_greens_until_redshift`, `force_lattice_greens_taper_kmin`,
+  `force_lattice_greens_cap`. CIC with a lattice copy on the grid nodes is refused (its response is not linear).
+- `ic_lattice_offset = quarter_force_cell`: with force interlacing (order 2) neither copy of the lattice is then on the
+  nodes.
+- Nonlinearly (64^3 particles, 100 steps, against 128^3) it does not beat the best standard forces when used
+  throughout (1x PCS: -1.3% at k = 0.1 h/Mpc vs -0.6% for interlacing + deconvolution; 2x CIC overshoots by +2% at
+  k = 0.2 h/Mpc); it is meant for early times (`force_lattice_greens_until_redshift` ~ 10). Experimental, off by default.
+- Runs without the option are bit-identical (the regression cases).
+
+### SimulationCode: NGP is not allowed for the force
+- `force_density_assignment_method` and `force_early_density_assignment_method` no longer accept NGP. The NGP force
+  only changes when a particle crosses a cell boundary, so for particles near the initial lattice it is either zero or
+  jumps by order one: in a linear test (one step at sigma8 = 0.01) P(k) was off by -40% (no force) or by a factor
+  ~10^3 for every lattice placement and grid size, also with a nearest-node NGP. NGP is still available for the
+  analysis (P(k), density grids, images). EVOLUTION.md explains it; the regression cases are bit-identical.
+
+### SimulationCode: force deconvolution with the NUFFT and sheet_nufft densities
+- `force_deconvolve_window` divided the force by W(k)^2 also when the density or the interpolation is exact (a NUFFT),
+  which over-corrects: with `force_density_method = sheet_nufft` (PCS) or `nufft` with assignment interpolation the
+  linear growth at k_Ny/2 was +25% too large in one step, and with `nufft` (exact interpolation) the deconvolution was
+  applied although there is no window at all. The force is now divided by W(k)^p with p the number of windows in it:
+  one for an `assignment` or `sheet` density and one for `assignment` interpolation (`ForceOptions::deconvolve_window_power`,
+  set every step from the force settings). With the fix: sheet_nufft PCS +0.36% (sheet PCS: +0.32%), nufft density +
+  PCS interpolation +0.35%, nufft +0.000%. Runs with an assignment density are unchanged (the regression cases are
+  bit-identical); `force_early_method = nufft` was not affected (it turns the deconvolution off).
+
+### SimulationCode: force interlacing and the NUFFT force with several particle species
+- Force interlacing, the NUFFT force (`force_density_method` / `force_interpolation_method = nufft`) and the
+  early-time force (`force_early_method`) now work with CDM and baryon particles (`particle_baryons`) and with
+  neutrino particles (`particle_neutrinos`). The density is that of all the species (weighted; the neutrinos with
+  their delta-f weights) and each species is kicked with the force at its positions, with its own step (and the
+  relativistic factor for the neutrinos). With interlacing all the species are shifted together. The COLA correction
+  for species with their own friction and the delta-f weight update now follow every kick path
+  (`kick_species_extras`). Not with coupled quintessence and two species (the fifth force of the CDM uses plain
+  assignment); the sheet densities are still one species only.
+- `FML/NUFFT`: `particle_weights` uses the delta-f weights of particles that have them (as `particles_to_grid`).
+- The NUFFT kick transforms the force grids once and evaluates them for every species.
+- `SPECIES.md`: why the neutrino particles are Quinn only and without COLA; the error messages say it too.
+- Validation (`SPECIES.md`): P_cb with CDM and baryon particles relative to one species with the same force agrees
+  in the same way for CIC, interlacing and NUFFT (+0.07% at k = 0.03, +1.1-1.6% at k = 0.4 h/Mpc); P_nu / P_cb is the
+  same with the three forces to 0.03% at k = 0.03. Five new regression cases; the existing cases are bit-identical.
+
+### ReACT: one collapse per redshift for coupled dark matter (8 s -> 0.9 s)
+- `HaloModelReaction::Cosmology::fifth_force_mass_independent`: with an unscreened fifth force delta_c and Delta_vir
+  do not depend on the halo, so one collapse per redshift instead of one per mass (react_mass_loop = 30). Set for
+  coupled_quintessence and fading_dark_sector: the same P_NL bitwise, and the reaction costs ~1.5 s on top of the
+  HMcode-2020 pseudo (~3 s) instead of ~9 s (precision = fast, pert_k_max = 1, 2 threads; the Boltzmann solve ~32 s).
+  `tests/test_halomodel_reaction` checks that both give the same halo model.
+
+### Build: no objects reused from other folders through VPATH
+- The solver's `./cmb` and CosmologyFitting's `./mcmc` put their objects in `build/`: both folders are also source
+  folders (FML_MODULES) of other programs, whose make found and reused the objects there through VPATH, with other
+  flags (MPI) or headers that had changed since (make does not see those dependencies). This crashed `./mcmc` with
+  "free(): invalid pointer" when ./cmb had been built in the solver's folder before a pull. `LINK_EXE` now stops with
+  an error naming such objects; SnapshotAnalyzer finds only PencilGrid.cpp in PencilDomain. After pulling, run
+  `make clean` once in Cosmology/EinsteinBoltzmannSolver and CosmologyFitting.
+
+### MCMC: faster mixing of the slow parameters with many fast ones
+- `Sampler`: the slow update now draws only the slow coordinates (L z with z_fast = 0; the fast parameters follow
+  their regression on the slow ones), as CosmoMC/Cobaya, so its step size is set by the number of slow parameters
+  instead of all of them. With CamSpec + DESI full shape (6 slow, 27 fast) the effective sample size of the
+  cosmological parameters is 7-9 times larger (a Gaussian with the posterior covariance of those chains: tau ESS
+  830 against 90 in 16000 steps); `test_sampler` checks it (2 slow + 24 fast: ESS 2600 against 280). Runs without
+  fast parameters are unchanged. Restart, rather than resume, runs made before this change.
+
+### Emulator/EMantis: licence and citations
+- `Emulator/EMantis` is a modified version of e-MANTIS and so GPL-3.0-or-later: added `COPYING` (the GPL-3.0 text from
+  e-MANTIS 1.4.0), the GPL notice and modification statement in `EMantis.h`, SPDX lines in every source and script of
+  the folder, and a Licence section in its README (what this means for the code that includes `EMantis.h`:
+  PowerSpectrum.cpp, SimulationCode's f(R) model). Full references (journal, volume, DOI) for the two e-MANTIS papers
+  in `EMantis.h`, the README and REFERENCES.md; corrected the year (2024) where the P(k) paper was cited as 2023.
+
+### Emulator/Bacco: the baccoemu emulators in C++
+- `Emulator/Bacco/Bacco.h` (header only, `FML::EMULATOR::BACCO`): a port of the prediction part of baccoemu 2.3.0
+  (Angulo, Zennaro, Arico, Pellejero Ibanez, Burger; MIT licence, kept in `Emulator/Bacco/LICENSE`):
+  `MatterPowerSpectrum` (sigma8/sigma12/A_s, linear P(k) of cold and total matter, no-wiggle and BAO-smeared P(k),
+  nonlinear boost and P_nl with neutrinos and w0-wa, models Angulo2021 and Arico2023; baryonic boost Arico2021 or
+  Burger2025), `MatterBispectrum` (baryonic boost of B(k), Burger2025), `LbiasExpansion` (the 15 spectra of the
+  2nd order Lagrangian bias expansion, nonlinear and LPT, galaxy auto and cross spectra; Zennaro et al. 2021),
+  `LbiasExpansionRSD` (the same in redshift space, multipoles 0/2/4, galaxy multipoles and P(k, mu) with fingers of
+  god and noise; Pellejero Ibanez et al. 2023) and the coevolution relations (`COEVOLUTION::`). The ReLU networks
+  use `NeuralNetwork`; the CosmoPower-activation networks of Burger et al. have their own small evaluator; scipy's
+  not-a-knot cubic spline and baccoemu's `pkmulti` are reproduced. Same range checks and k rules as the Python package.
+- The networks are not distributed with FML: `get_data.sh` downloads them from bacco.dipc.org (`--matter` for only
+  the matter emulators, `BACCO_URL` for a mirror), checks pinned SHA-256 sums and converts them with `export_bacco.py`
+  into `data/` (git-ignored; binary float32 networks: 9 MB for the matter emulators, 89 MB for the bias expansion).
+  Without the data the constructors throw `MissingDataError` saying how to get it; `data_available()` checks for it; `tests/test_bacco.cpp` checks 251 cases against the
+  Python package (`make_bacco_reference.py`, networks evaluated in float64): agreement ~1e-15, including the parameter
+  named by each range error (baccoemu's own float32 evaluation moves its results by up to ~1.5e-6).
+
+### Emulator/EMantis: the e-MANTIS emulators in C++
+- `Emulator/EMantis/EMantis.h` (header only, `FML::EMULATOR::EMANTIS`): a port of the prediction part of e-MANTIS
+  1.4.0 (I. Saez-Casares et al., GPL-3.0-or-later; arXiv:2303.08899, arXiv:2410.05226): `NonLinearMGBoostEmulator`
+  (nonlinear P_f(R)/P_LCDM, Hu-Sawicki n = 1), `NonLinearBoostEmulator` (wCDM P_nl/P_lin), `HMFEmulator` (dn/dlnM for
+  fR and wCDM, 200c/500c/1000c/FoF b = 0.2, with and without the resolution correction, with its std),
+  `Sigma8Emulator` (A_s -> sigma8) and the generic `GPEmulator` (Matern/RBF Gaussian processes with PCA, binned or
+  B-spline outputs, linear interpolation between scale factor nodes). Same range checks, extrapolation options and
+  clamping as the Python package.
+- `export_emantis.py` writes the trained emulators to `data/*.txt` (15 MB, plain text, GP weights precomputed);
+  `tests/test_emantis.cpp` checks every emulator file against the Python package (`make_emantis_reference.py`):
+  agreement ~1e-10 (~1e-8 when A_s is converted to sigma8, the floating point reproducibility of the GP sums).
+- SimulationCode: the nonlinear prediction in the P(k) outputs for f(R) (n = 1) uses the e-MANTIS boost instead of
+  the fitting function of Winther et al. 2019: it depends on the cosmology (sigma8_lcdm from A_s with e-MANTIS'
+  sigma8 emulator; parameters outside the range clamped and reported), no prediction for |fR0| outside 1e-7 - 1e-4 or
+  at z > 3 (the P(k) files then repeat linear theory instead of the EuclidEmulator2 boost alone), constant above
+  k = 9.7 h/Mpc.
+- Einstein-Boltzmann solver: `nonlinear = emantis` for `model = fr` (fR_n = 1): P_fR = P_GR B with P_GR the nonlinear
+  P(k) of the GR universe with the same parameters (`emantis_gr`: ee2 by default, hmcode2020, hmcode2016, halofit,
+  halofit_bird) and B the e-MANTIS boost, tabulated at `emantis_n_z` scale factors; out-of-range parameters are an
+  error unless `emantis_extrapolate_cosmo = true` (clamped); above z = 3 B follows the linear P_fR/P_GR from z = 3.
+  `tests/test_emantis_boost.cpp`. `params/default.ini` regenerated (`./cmb --write-defaults`; it was missing some
+  recent parameters and models).
+
+### Native Delaunay triangulation; DTFE, ZOBOV, watershed and ORIGAMI halos without CGAL (native is the default)
+- `Triangulation/Predicates.h`, `Delaunay.h`, `PeriodicVoronoi.h` (`FML::DELAUNAY`, header only; developed in
+  `Experimental/Delaunay`, moved to `Triangulation`, documentation in `Triangulation/DELAUNAY.md`, tests in
+  `Triangulation/tests`): Shewchuk's adaptive exact predicates, Bowyer-Watson insertion
+  in Hilbert order with symbolic perturbation (as CGAL), 2D and 3D (`Delaunay<D>`), and `PeriodicVoronoi<D>`: the
+  periodic Voronoi tessellation of points on any MPI tasks in any distribution, with certified ghosts (box then
+  circumsphere searches; a search returns only the 8 points nearest the centre, so a clump in an empty box does not
+  bring in every point) and deterministic geometry, bitwise identical for any number of tasks. Cells (volume,
+  centroid), faces (area, centroid, normal, periodic shift, tasks) or, with `Options::compute_faces = false`, cells and
+  per-cell neighbours only (`cell_neighbors`, much less memory). `update()` follows moving points (vertices moved in
+  place or removed and inserted again, or retriangulated; bitwise equal to a new build), `cover(lo, hi)` makes the
+  triangulation exact over a box for point location (`Delaunay::locate`). Edges identical to CGAL's periodic
+  triangulations; 1.5-4x faster. Tests: `test_delaunay` (69 checks), `test_delaunay_mpi` (69 checks on 1-4 tasks),
+  `compare_cgal`, `compare_library`.
+- `Triangulation/VoronoiTessellation.h`: `PeriodicVoronoiTessellation<NDIM>`, the native tessellation for the library
+  (Voronoi volumes, neighbours, values of the neighbours on other tasks, 48-bit positions, zero-area faces kept).
+- `Triangulation/Watershed.h`: the watershed (`WatershedOnGraph`) on the neighbour graph of either tessellation, moved
+  out of `PeriodicDelaunay.h` with the shared types; `WatershedGeneral` for both, `WatershedDensityNative`.
+  `PeriodicDelaunay.h`: `CGALTessellationGraph<T, VD>` adapter. CGAL results unchanged (last bit of the basin
+  circumcentres).
+- The tessellation is an option, FML's own by default (CGAL's needs `USE_CGAL=true`):
+  `ZobovOptions::tessellation` (`ZobovTessellation`), `OrigamiHaloOptions::tessellation` (`OrigamiTessellation`),
+  `DTFE(DTFETessellation)` / `DTFE(domain, DTFETessellation)`; Analysis and SnapshotAnalyzer `zobov_tessellation`,
+  `dtfe_tessellation` (`"native"` or `"cgal"`). With the native tessellation the particles can be on any task and
+  there is no buffer or guard points to choose; the DTFE makes the triangulation exact over the grid cells each task
+  fills. ZOBOV, the DTFE and SnapshotAnalyzer's `zobov_voids` and `dtfe` no longer need CGAL; the CGAL paths give
+  the same results as before.
+- Validation: on a 128^3 COLA snapshot (200 Mpc/h, z = 0) the native tessellation gives the same ZOBOV voids (8129),
+  ORIGAMI halos (5148, every particle in the same halo) and DTFE grids (to 1e-10) as CGAL on 1, 2 and 4 tasks,
+  1.2-3x faster; peak memory 0.88 against 1.10 GB per task on 4 tasks (2.66 against 2.06 GB on one task).
+  `tests/test_watershed_native` (2D/3D), `tests/test_origami_halos`, `tests/test_dtfe_native`: independent of how
+  the particles are spread over the tasks and identical to CGAL. SnapshotAnalyzer's check runs ZOBOV and the DTFE
+  always, and with CGAL compares the two tessellations.
+- `ORIGAMIHalos` accepts particles with a non-constexpr `get_ndim`. `Triangulation/README.md`.
+- `USE_CGAL` is false by default in every Makefile (also the Triangulation and VoidFinders examples, which now run on
+  FML's own tessellation).
+
+### CosmologyFitting: DESI DR1 full shape, Planck PR4 CamSpec, Planck low-ell, ACT DR6 lensing, DES-Dovekie, Fading Dark Sector
+- `planck_lowl_TT` (Commander) and `planck_lowl_EE` (SimAll), Planck 2018's low-ell likelihoods, and
+  `planck_camspec_npipe_TTTEEE` (also `_TT`, `_TE`, `_EE`, `_TTTE`), the high-ell CamSpec PR4 (NPIPE) likelihood
+  with its power-law foreground residuals and calibrations (PlanckLikelihoods.h), ported from Cobaya's native
+  versions and equal to them (ln L to 1e-14; CamSpec chi^2 to 1e-8 relative). Data: `python/fetch_planck_data.py`.
+- `act_dr6_lensing_actplanck`, `act_dr6_lensing` (+ `_extended`): ACT DR6 (+ Planck PR4) lensing as
+  act_dr6_lenslike 1.2.1 with its CMB-dependent corrections, precomputed as matrices by
+  `python/convert_act_dr6_lensing.py`; equal to act_dr6_lenslike to 1e-14. Theory raises the perturbation k_max
+  when the CMB spectra are needed beyond ell ~ 2700.
+- `desi_dr1_fs` (and `desi_dr1_fs_<SAMPLE>`): DESI's DR1 full-shape power-spectrum likelihood (DESIFullShape.h) as
+  DESI's Cobaya likelihood with velocileptors' REPT (varyDz_nu: loops scaled by D^4, linear terms and f(k) at each
+  redshift), DESI's physical bias basis and the analytic marginalization of the counterterms and stochastic terms
+  (`desi_fs_solve = marg | best`); equal to DESI's code path to 1e-7 for the same inputs.
+  `python/convert_desi_dr1_fullshape.py`, `params/mcmc_lcdm_desi_fs_bbn.ini`. Theory: `pk_theta` (P_thetatheta of the
+  CDM + baryons, `PowerSpectrum::get_matter_power_spectrum_theta_cb_extrapolated`), `pk_k_max`, and `cached()` for
+  likelihood products kept with a theory. `PeakAverageBAOFilter` (from the ShapeFit likelihood) is reusable.
+- PerturbationTheory: `EPTRedshiftSpace::table_at_mu_scaled` and `multipole_components_scaled` (velocileptors'
+  ept_fullresum_varyDz_nu_fftw), equal to velocileptors to 1e-8.
+- `desdovekie`: the DES-Dovekie supernovae (DES-SN5YR recalibrated, Popovic et al. 2025), as Cobaya's
+  `sn.desdovekie` (`python/fetch_sn_data.py desdovekie`); `SNIaLikelihood` takes an inverse covariance.
+- `params/mcmc_fds_cmb_desi_dovekie.ini`: the Fading Dark Sector (`model = fading_dark_sector`, `fds_c`,
+  `fds_cprime`) with CamSpec PR4 + low-ell + ACT DR6 + Planck PR4 lensing, DESI DR2 BAO and DES-Dovekie (Obied, Vafa & Wu 2026).
+- `nonlinear = react` for `coupled_quintessence` and `fading_dark_sector`: the unscreened fifth force G(1 + 2 beta^2
+  f_c^2) and drag f_c (-beta dphi/dx) of the CDM (CDM + baryons as one fluid) in the spherical collapses
+  (`SphericalCollapseModel::frictionofx`) and the one-loop kernels (`MGKernelModel::friction`, `Omega_source_of_a`),
+  the target's Omega_cb(x) and linear growth for the real halos (`HaloModelReaction::Cosmology::OmegaCBofx`, `muofx`,
+  `frictionofx`, `target_linear`). `tests/test_react_fds`: LCDM limit, collapse-model growth = Boltzmann growth to 2e-3.
+- `SimulationCode/scripts/fds_vs_lcdm_simulations.py`: FDS vs LCDM N-body runs (paired phases, same A_s and z_eq) and
+  their comparison with `nonlinear = react` (`setup`, `run_all.sh`, `analyse`).
+- `tests/check_fds_kernels` (with `python/fds_kernels_dchi2.py`): the one-loop P_cb and P_thetatheta of the Fading Dark
+  Sector with exact-time two-fluid kernels against EdS kernels; the difference changes the DESI DR1 full-shape chi^2 by
+  0.01 (0.001 after refitting the linear nuisance parameters), so EdS kernels suffice for the FDS fits.
+- `./mcmc`: an empty `sample_x=` or `gauss_x=` on the command line removes that entry of the file.
+
+### NBody: force grid finer than the particle grid
+- Warning in `ForceOptions.h`/`ForceOptions.md` and the book (sec. on the force grid and the lattice): with
+  Nmesh = m Npart_1D the lattice of `NBodyInitialConditions` sits on grid nodes, and CIC with the default continuous
+  gradient gives spurious forces while the displacements are small (linear growth off by factors 0.5-3.8 in a
+  low-amplitude test); `DISCRETE_TWO_POINT_GRADIENT` fixes it (within 1%). `NBody/example` (Nmesh = 2 Npart_1D) now
+  uses the two-point gradient (`force_gradient_kernel`), which brings its large scales in line with a TSC run.
+
+### QuickStart
+- `QuickStart/example`: three short programs that do a real calculation and check it, run in CI with 1 and 4 MPI tasks:
+  the power spectrum of a random catalogue against the shot noise, a particle-mesh simulation of a scale-free spectrum
+  in Einstein-de Sitter (largest scales against linear theory) in about 60 lines, and the same power spectrum with the
+  particles on slabs, pencils and a Peano-Hilbert curve (equal to rounding). Shown on the website in place of the old
+  untested example; the README example uses the current `MPIParticles::create` API.
+
 ### AMRCode: N-GenIC random generator
 - `random_generator = GSL` (new default: gsl_rng_ranlxd1, as N-GenIC/2LPTic/L-PICOLA and SimulationCode's
   `ic_random_generator = GSL`) or `MT19937` (std::mt19937, the previous behaviour). The same seed now gives different

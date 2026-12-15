@@ -44,7 +44,7 @@ static double mode_error(const FF::Modes & a, const FF::Modes & b) {
     return e;
 }
 template <class Forward = FF::DistributedLinearModel>
-static void reference_tests(const FML::Domain & domain = FML::domain) {
+static void reference_tests(const FML::Domain & domain = FML::default_particle_domain) {
     FF::Configuration c;
     c.mesh = 8;
     c.density_mesh = 16;
@@ -107,6 +107,21 @@ static void reference_tests(const FML::Domain & domain = FML::domain) {
     for (size_t q = 0; q < large_image.size(); ++q)
         large_error = std::max(large_error, std::abs(large_image[q] / 1e12 - delta(coordinate(global(m, q), N), N)));
     check_local(m.maximum(large_error) < 1e-12, "large valid Hermitian input tolerates FFT roundoff in zero modes");
+    {
+        // By default only the first prediction is round-trip checked; it must catch a malformed one.
+        FF::CartesianSurveyObservation fresh(m, window);
+        check_local(FML::TESTS::throws([&] {
+                        auto malformed = prediction;
+                        for (size_t i = 0; i < malformed.size(); ++i) {
+                            const auto & k = m.modes()[i];
+                            if (k.n[0] == 1 && k.n[1] == 0 && k.n[2] == 0)
+                                malformed[i] += Complex(0, .2);
+                        }
+                        fresh.synthesize(malformed);
+                    }),
+                    "first non-Hermitian prediction fails collectively with default validation");
+    }
+    obs.validate_every_prediction(true); // The checks below exercise later predictions.
     check_local(FML::TESTS::throws([&] {
                     auto malformed = large;
                     for (size_t i = 0; i < malformed.size(); ++i) {
@@ -328,7 +343,7 @@ static void posterior_tests(Forward & m,
         std::cout << "SURVEY_POSTERIOR " << label << " U=" << U << " gradient0=" << gp[0] << '\n';
 }
 template <class Forward = FF::DistributedLPTModel>
-static void nonlinear_tests(FF::Evolution evolution, const FML::Domain & domain = FML::domain) {
+static void nonlinear_tests(FF::Evolution evolution, const FML::Domain & domain = FML::default_particle_domain) {
     FF::Configuration c;
     c.mesh = 8;
     c.density_mesh = 16;

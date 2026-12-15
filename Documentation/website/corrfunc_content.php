@@ -16,8 +16,8 @@
 <a href="#Poly">7. General polyspectra</a><br>
 <a href="#PolyNew">8. Polyspectra: dealiasing, selected configurations, sparse results and memory</a><br>
 <a href="#Related">9. Related pages: survey multipoles, matched spectra, hybrid bias</a><br>
-<a href="#References">Method references and scope</a><br>
-<a href="#Connected">Connected four-point statistics</a><br>
+<a href="#Connected">10. Connected four-point statistics</a><br>
+<a href="#References">11. Method references and scope</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -313,7 +313,7 @@ template&lt;int N&gt;
 <hr/>  
 
 <p>
-Hankel transforms and particularly the <a href="https://jila.colorado.edu/~ajsh/FFTLog/" style="display: inline">FFTLog algorithm</a> have many great uses, in particular to convert between a 3D radial correlation function in real and Fourier space. We provide a slightly modified version of the <a href="https://github.com/slosar/FFTLog" style="display: inline">C++ library</a> by A. Slosar to do just that (namespace FML::SOLVERS::FFTLOG in FFTLog/FFTLog.h):
+Hankel transforms and particularly the <a href="https://jila.colorado.edu/~ajsh/FFTLog/" style="display: inline">FFTLog algorithm</a> have many great uses, in particular to convert between a 3D radial correlation function in real and Fourier space. We provide a slightly modified version of the <a href="https://github.com/slosar/FFTLog" style="display: inline">C++ library</a> by A. Slosar to do just that (namespace FML::SOLVERS::FFTLOG in FFTLog/FFTLog.h). The algorithm, its bias and ringing parameters and the multipole transforms are described on the <a href="perturbationtheory.php#FFTLog" style="display: inline">perturbation-theory page</a>:
 <div style="text-align: center">
   <div style="width:600px;display: inline-block;text-align: left">
     <pre class="prettyprint">
@@ -487,7 +487,7 @@ double B = bins.get_spectrum(3, 1, 2);       // any permutation
 <hr/>
 
 <p>
-Power-spectrum multipoles of a survey with a local line of sight, the window function and reconstruction are on the <a href="survey.php" style="display: inline">survey page</a>. Matched auto- and cross-spectra of simulations with the same phases (and control variates) are on the <a href="statistics.php#Ensemble" style="display: inline">summary statistics page</a>, kNN-CDFs, counts-in-cells, density-split and marked correlations as well. The hybrid Lagrangian bias spectra in real and redshift space (with their Zel'dovich and one-loop predictions, also in modified gravity) are computed in the <a href="nbodycode.php#Analysis" style="display: inline">COLA code</a>, and the one-loop SPT power spectrum on the <a href="perturbationtheory.php" style="display: inline">perturbation theory page</a>.
+Power-spectrum multipoles of a survey with a local line of sight, the window function and reconstruction are on the <a href="survey.php" style="display: inline">survey page</a>. Matched auto- and cross-spectra of simulations with the same phases (and control variates) are on the <a href="statistics.php#Ensemble" style="display: inline">summary statistics page</a>, kNN-CDFs, counts-in-cells, density-split and marked correlations as well. The hybrid Lagrangian bias spectra in real and redshift space are measured in the <a href="nbodycode.php#Analysis" style="display: inline">COLA code</a>; their Zel'dovich and one-loop predictions (also in modified gravity), and the other perturbation-theory spectra, are on the <a href="perturbationtheory.php#HybridBias" style="display: inline">perturbation theory page</a>.
 </p>
 
 <header class="entry-header text-center">
@@ -514,3 +514,9 @@ A second adapter takes the sample covariance of powers from independent periodic
 <p>
 The separate <tt>ConnectedFourPoint</tt> module uses the periodic covariance/trispectrum convention of <a href="https://arxiv.org/abs/astro-ph/9901099" style="display: inline">Scoccimarro, Zaldarriaga &amp; Hui (1999)</a>. It reports raw, Wick-disconnected and connected shell-averaged fourth moments, and a collapsed trispectrum from independent-box power covariance. A same-sample Wick subtraction is a finite-sample plug-in statistic; an exact ensemble covariance has a different bias interpretation. This module does not add survey-window terms or automatically remove connected particle shot noise. See the <a href="https://github.com/HAWinther/FML/blob/master/FML/ConnectedFourPoint/README.md" style="display: inline">estimator definitions and validation scope</a>. The older <tt>compute_trispectrum</tt> API remains a raw fourth moment.
 </p>
+
+<p>
+Interlacing: <a href="https://arxiv.org/abs/1512.07295" style="display: inline">Sefusatti et al. (2016)</a>. The pair-count estimators and their symmetrized cross versions: <a href="https://arxiv.org/abs/1211.6211" style="display: inline">Vargas-Maga&ntilde;a et al. (2013)</a>.
+</p>
+
+

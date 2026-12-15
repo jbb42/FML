@@ -23,7 +23,7 @@ add a model is in [DEVELOPING.md](DEVELOPING.md#adding-a-model).
   wBD (GR as wBD → ∞) and the value of Newton's constant today relative to the measured one (useful e.g. to test how
   well cosmology constrains it).
 
-* DGP: the self-accelerating DGP cosmology. One parameter: the cross-over scale.
+* DGP: the self-accelerating DGP cosmology ([Deffayet 2001](https://arxiv.org/abs/hep-th/0010186)). One parameter: the cross-over scale.
 
 * Quintessence: a scalar field phi as the dark energy, with the potential V = V0 u(phi) (phi in units of the reduced Planck mass): `exponential` (u = exp(-lambda phi)), `inverse_power_law` (u = phi^-alpha, Ratra-Peebles, has a tracker solution), `pngb` (u = 1 + cos(phi/f), axion-like thawing) or `hilltop` (u = (1 - (phi/mu)^p)^2, flat top at phi = 0). The field starts frozen at `cosmology_quintessence_phi_ini` deep in the radiation era (optionally with a velocity `cosmology_quintessence_dphidlna_ini`) and V0 is found so that the dark energy density today is 1 - OmegaM - OmegaR - OmegaK. If the field oscillates around a minimum many times per e-fold it is replaced by a w = 0 fluid. The code stops with a message if no V0 works (the field rolls or oscillates too early). w(a) is in the column `w_phi` of `cosmology_<name>.txt`.
 
@@ -73,6 +73,9 @@ add a model is in [DEVELOPING.md](DEVELOPING.md#adding-a-model).
   CoupledQuintessence with lambda = c, beta = c' (the same background, IC and N-body code): the CDM feels G (1 + 2
   c'^2) from the CDM and the drag -c' dphi/dlna. The paper's best fit (CMB + DESI DR1 full shape + DR2 BAO +
   DES-Dovekie) is c = -0.85, c' = 0.05 (w0 ≈ -0.91, 2 c'^2 = 0.5%). Use it with `gravity_model = FadingDarkSector`.
+  `scripts/fds_vs_lcdm_simulations.py` sets up paired FDS and LCDM N-body runs (same A_s and matter-radiation
+  equality, same phases) and compares P_FDS/P_LCDM and the nonlinear boost with the solver's `nonlinear = react`
+  (a 64^3 test, `--preset test`, already agrees with it to ~0.3% in the boost ratio for k <= 0.7 h/Mpc).
 
 * IDE: interacting dark energy (Valiviita, Majerotto & Maartens 2008, arXiv:0804.0232), the internal solver's `ide`: a dark-energy
   fluid with a constant `cosmology_ide_w` (!= -1) and the energy exchange Q = xi H rho_DE along the dark-matter
@@ -112,10 +115,12 @@ For Quintessence, EDE and Tabulated the dark energy is smooth (no perturbations)
 
 * GR: the force from the Poisson equation.
 
-* f(R): the Hu–Sawicki f(R) model, the standard test model for chameleon screening. Two parameters: the power n of
+* f(R): the Hu–Sawicki f(R) model ([Hu & Sawicki 2007](https://arxiv.org/abs/0705.1158)), the standard test model for
+  chameleon screening ([Khoury & Weltman 2004](https://arxiv.org/abs/astro-ph/0309300)). Two parameters: the power n of
   the f(R) function and fR0, which sets the range of the fifth force of the scalar field. fR0 → 0 is GR.
 
-* DGP: the DGP braneworld model (a cubic Galileon), the standard test model for Vainshtein screening. With a ΛCDM
+* DGP: the DGP braneworld model ([Dvali, Gabadadze & Porrati 2000](https://arxiv.org/abs/hep-th/0005016); a cubic
+  Galileon), the standard test model for Vainshtein screening. With a ΛCDM
   cosmology it is the normal branch, with the DGP cosmology the original self-accelerating model.
 
 * Horndeski: a generic reduced Horndeski theory, S = ∫ √-g [K(φ, X) − G3(φ, X) □φ + G4(φ) R] (luminal
@@ -177,7 +182,7 @@ For Quintessence, EDE and Tabulated the dark energy is smooth (no perturbations)
   `gravity_model_screening_enforce_largescale_linear`, which restores the linear 1.04 on large scales); Barreira et
   al. found <~8% more power in the nonlinear regime.
 
-* Symmetron: a symmetron with V = -(φ/φ*)^N/N + (φ/φ*)^M/M (symmetry breaking at `gravity_model_symmetron_assb`).
+* Symmetron ([Hinterbichler & Khoury 2010](https://arxiv.org/abs/1001.4525)): a symmetron with V = -(φ/φ*)^N/N + (φ/φ*)^M/M (symmetry breaking at `gravity_model_symmetron_assb`).
 
 * Dilaton: the environment-dependent dilaton of Brax, Davis, Li, Winther & Zhao 2012 (arXiv:1206.3568), with the
   coupling β(a) and the mass m(a) = m0 a^-r of the generalised model.

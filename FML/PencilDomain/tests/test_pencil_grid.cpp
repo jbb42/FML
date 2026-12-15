@@ -198,8 +198,9 @@ namespace {
         grid.fftw_c2r();
         double maxerr = 0.0;
         for (auto && index : grid.get_real_range())
-            maxerr = std::max(maxerr, std::fabs(grid.get_real_from_index(index) - original.get_real_from_index(index)));
-        check(grid.get_grid_status_real() and maxerr < 1e-12, label(grid, "r2c then c2r gives back the grid"));
+            maxerr = std::max<double>(maxerr, std::fabs(grid.get_real_from_index(index) - original.get_real_from_index(index)));
+        check(grid.get_grid_status_real() and maxerr < FML::TESTS::grid_tol(1e-12, 1e-5),
+              label(grid, "r2c then c2r gives back the grid"));
 
         // The free functions
         PencilGrid<N> fourier, real;
@@ -207,8 +208,9 @@ namespace {
         fftw_c2r(fourier, real);
         maxerr = 0.0;
         for (auto && index : real.get_real_range())
-            maxerr = std::max(maxerr, std::fabs(real.get_real_from_index(index) - original.get_real_from_index(index)));
-        check(maxerr < 1e-12 and original.get_grid_status_real(), label(grid, "fftw_r2c / fftw_c2r(in, out)"));
+            maxerr = std::max<double>(maxerr, std::fabs(real.get_real_from_index(index) - original.get_real_from_index(index)));
+        check(maxerr < FML::TESTS::grid_tol(1e-12, 1e-5) and original.get_grid_status_real(),
+              label(grid, "fftw_r2c / fftw_c2r(in, out)"));
 
         // fill_fourier_grid
         grid.fill_fourier_grid(std::function<ComplexType(std::array<double, N> &)>(
@@ -298,7 +300,7 @@ namespace {
         check(ok and not moved, label(grid, "copy, assignment, move (sharing the transforms) and free"));
 
         // The particle domain of the pencils: the owner of the position of every local cell is this task
-        const auto particle_domain = grid.get_domain().particle_domain();
+        const auto particle_domain = grid.decomposition();
         check(particle_domain.is_slab() == (grid.get_domain().process_grid()[1] == 1),
               label(grid, "the particle domain is a Slab when P1 = 1"));
         ok = true;
@@ -343,7 +345,7 @@ namespace {
 
 int main() {
     // The default pencils of a 3D grid
-    const auto P3 = FML::pencil_domain().get<FML::PencilDomain>().process_grid();
+    const auto P3 = FML::pencil_domain().pencils().process_grid();
     for (int n : {12, 9}) {
         for (auto extra : {std::array<int, 2>{0, 0}, std::array<int, 2>{1, 1}, std::array<int, 2>{2, 1}}) {
             // 2D: slabs in x (the default pencils: edges on cells as even as possible)

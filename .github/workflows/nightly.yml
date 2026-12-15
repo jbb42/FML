@@ -1,5 +1,6 @@
 # Longer accuracy checks of SimulationCode, every night and on demand. Also what CI (ci.yml) leaves out to stay fast:
-# the library and module tests on 2 MPI tasks too and the Einstein-Boltzmann solver's tests
+# the library and module tests on 2 MPI tasks too, the domain and pencil tests, the Einstein-Boltzmann solver's tests
+# and a single precision build
 name: Nightly accuracy checks
 
 on:
@@ -9,6 +10,9 @@ on:
 
 jobs:
   accuracy:
+    # Only master: the schedule always runs on the default branch (master); this also refuses a manual run on another
+    # branch
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -22,7 +26,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: nightly
-          extra-packages: python3-scipy python3-pip cython3
+          extra-packages: python3-scipy python3-pip cython3 libcgal-dev
 
       # CLASS (python wrapper) for the N-body gauge check
       - name: Install CLASS
@@ -34,6 +38,13 @@ jobs:
       - name: Library tests
         if: always()
         run: make -C FML test -j4 MPIRUN="mpirun --oversubscribe" NP_LIST="1 2 4"
+
+      # The domain and pencil tests (not in CI), with the Delaunay tessellation and the DTFE on pencils (CGAL)
+      - name: Domain and pencil tests (1, 2 and 4 MPI tasks)
+        if: always()
+        run: >-
+          make -C FML/tests -j4 run-domain MPIRUN="mpirun --oversubscribe" NP_LIST="1 2 4"
+          USE_CGAL=true CGAL_INCLUDE=/usr/include CGAL_LIB=/usr/lib/x86_64-linux-gnu
 
       - name: Module tests, including the Einstein-Boltzmann solver (1, 2 and 4 MPI tasks)
         if: always()
@@ -74,6 +85,10 @@ jobs:
         if: always()
         run: python3 FML/SimulationCode/tests/check_nbody_gauge.py FML/SimulationCode/nbody "$OUT/nbgauge"
 
+      - name: SuperEasy massive neutrinos against the linear neutrinos (2 MPI tasks)
+        if: always()
+        run: python3 FML/SimulationCode/tests/check_supereasy_neutrinos.py FML/SimulationCode/nbody "$OUT/supereasy"
+
       - name: Snapshot baryonification and unchanged subsequent evolution
         if: always()
         run: python3 FML/SimulationCode/tests/check_baryonification.py FML/SimulationCode/nbody "$OUT/baryonification"
@@ -100,3 +115,48 @@ jobs:
           name: nightly-logs
           path: nightly/**/log.txt
           retention-days: 14
+
+  # The library built with SINGLE_PRECISION_FFTW (float grids and FFTs): every example, SimulationCode and the library
+  # and module tests (round-off tolerances from FML::TESTS::grid_tol, FML_PRECISION=float for the python checks).
+  # Not FieldLevel (its gradient and Hermitian-symmetry checks need double precision grids) and not the
+  # Einstein-Boltzmann solver's tests (they do not use the grids)
+  single-precision:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      OMP_WAIT_POLICY: passive
+      FML_PRECISION: float
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: nightly-single-precision
+
+      # The double precision FFTW library too: FFTLog, NoWiggle, FastOneLoop and LPT/ArbitraryOrder always use it
+      - name: Single precision Makefile.local
+        run: |
+          cat >> FML/Makefile.local <<'EOF'
+          OPTIONS       += -DSINGLE_PRECISION_FFTW
+          FFTW_LINK      = -lfftw3f -lfftw3
+          FFTW_MPI_LINK  = -lfftw3f_mpi
+          FFTW_OMP_LINK  = -lfftw3f_threads
+          EOF
+
+      - name: Build the examples
+        run: make -C FML examples -j4
+
+      - name: Build SimulationCode
+        if: always()
+        run: make -C FML/SimulationCode -j4
+
+      - name: Library tests (1 and 4 MPI tasks)
+        if: always()
+        run: make -C FML test -j4 MPIRUN="mpirun --oversubscribe" NP_LIST="1 4"
+
+      - name: Module tests (1 and 4 MPI tasks)
+        if: always()
+        run: |
+          NP_LIST="1 4" MPIRUN="mpirun --oversubscribe" .github/ci/run_module_tests.sh \
+            Cosmology/EinsteinBoltzmannSolver/tests FieldLevel/tests

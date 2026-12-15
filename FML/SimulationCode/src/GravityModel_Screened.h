@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -54,6 +55,9 @@ class GravityModelScreened : public GravityModel<NDIM> {
     bool multigrid_linear_before_start{true};
     // How the density goes to the coarse grid: sharpk or cic (see restrict_to_coarse_grid)
     std::string multigrid_coarse_restriction{"sharpk"};
+    // DGP, CubicGalileon and Horndeski: the stencil of the mixed derivatives in the nonlinear term (standard or
+    // plaquette, see DGPSolverCosmology::set_cross_stencil)
+    std::string multigrid_dgp_cross_stencil{"standard"};
     // The last exact (multigrid) solution in real space and its scale factor: the starting point of the next solve
     mutable SimulationGrid<NDIM> multigrid_previous_solution;
     mutable double multigrid_previous_a{-1.0};
@@ -82,7 +86,6 @@ class GravityModelScreened : public GravityModel<NDIM> {
     }
 
     bool get_use_screening() const { return use_screening_method or solve_exact_equation; }
-    bool short_range_screening_active() const override { return get_use_screening(); }
 
     //========================================================================
     // Model specific parts
@@ -100,9 +103,8 @@ class GravityModelScreened : public GravityModel<NDIM> {
                                               FFTWGrid<NDIM> & density_fifth_force) const {
         using FML::COSMOLOGY::PERTURBATIONS::ScreeningType;
         const auto screening = this->qs().screening();
-        const double x = std::log(a);
-        const double eff = screening_efficiency;
-        auto factor = [&screening, x, eff](double value) { return screening.factor(x, value, eff); };
+        // The screening factor at this time (its time-dependent part computed once here, not per cell)
+        const auto factor = screening.at(std::log(a), screening_efficiency);
         if (FML::ThisTask == 0 and not fifth_force_label().empty())
             std::cout << "Adding fifth-force " << fifth_force_label() << " (screening)\n";
         switch (screening.type) {
@@ -147,6 +149,27 @@ class GravityModelScreened : public GravityModel<NDIM> {
 
     /// Label used when printing which fifth force is added ("" for no printing)
     virtual std::string fifth_force_label() const { return ""; }
+
+    /// f(kBox) on the Fourier modes of a grid with nmesh cells per dimension, where kBox = 2 pi |n| with n integer:
+    /// f tabulated once on the values of |n|^2 (at most NDIM (nmesh/2)^2 + 1 of them) instead of evaluated for every
+    /// mode. The same as f up to the round-off in kBox; f itself for a kBox that is not on the grid
+    static CouplingFunction tabulate_on_grid_modes(const CouplingFunction & f, int nmesh) {
+        const long nhalf = nmesh / 2;
+        const long n2max = NDIM * nhalf * nhalf;
+        auto table = std::make_shared<std::vector<double>>(n2max + 1);
+#ifdef USE_OMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long n2 = 0; n2 <= n2max; n2++)
+            (*table)[n2] = f(2.0 * M_PI * std::sqrt(double(n2)));
+        return [table, n2max, f](double kBox) {
+            const double n2 = kBox * kBox / (4.0 * M_PI * M_PI);
+            const long i = long(n2 + 0.5);
+            if (n2 >= 0.0 and i <= n2max and std::abs(n2 - double(i)) < 1e-8 * (1.0 + n2))
+                return (*table)[i];
+            return f(kBox);
+        };
+    }
 
     //========================================================================
     // Shared parts
@@ -253,6 +276,7 @@ class GravityModelScreened : public GravityModel<NDIM> {
             multigrid_relative_criterion = s.multigrid_convergence_criterion == "relative";
             multigrid_coarse_factor = s.multigrid_coarse_factor;
             multigrid_coarse_restriction = s.multigrid_coarse_restriction;
+            multigrid_dgp_cross_stencil = s.multigrid_dgp_cross_stencil;
             multigrid_start_redshift = s.multigrid_start_redshift;
             multigrid_linear_before_start = s.multigrid_force_before_start == "linear";
         }
@@ -334,9 +358,11 @@ class GravityModelScreened : public GravityModel<NDIM> {
     void compute_screened_fifth_force_blended(double a,
                                               double H0Box,
                                               double norm_poisson_equation,
-                                              const CouplingFunction & coupling,
+                                              const CouplingFunction & coupling_of_kBox,
                                               FFTWGrid<NDIM> & density_fourier,
                                               FFTWGrid<NDIM> & density_fifth_force) const {
+        // The coupling (G_eff/G - newton) is needed for every mode (here and in the screening): tabulated once
+        const auto coupling = tabulate_on_grid_modes(coupling_of_kBox, density_fourier.get_nmesh());
         compute_screened_fifth_force(a, H0Box, norm_poisson_equation, coupling, density_fourier, density_fifth_force);
         if (not(screening_enforce_largescale_linear and screening_linear_scale_hmpc > 0.0))
             return;
@@ -370,8 +396,7 @@ class GravityModelScreened : public GravityModel<NDIM> {
                 density_fourier.get_fourier_wavevector_and_norm_by_index(fourier_index, kvec, kmag);
                 auto delta = density_fourier.get_fourier_from_index(fourier_index);
                 auto delta_fifth_force = density_fifth_force.get_fourier_from_index(fourier_index);
-                auto delta_fifth_force_linear =
-                    delta * FML::GRID::FloatType(this->GeffOverG(a, kmag / H0Box) - newtonian_factor(a));
+                auto delta_fifth_force_linear = delta * FML::GRID::FloatType(coupling(kmag));
                 FML::GRID::FloatType filter = f_spline(kmag);
                 auto value = delta_fifth_force_linear * filter + delta_fifth_force * FML::GRID::FloatType(1.0 - filter);
                 density_fifth_force.set_fourier_from_index(fourier_index, value);

@@ -30,7 +30,10 @@ cfl        = 0.5       # Also |dx| < cfl * cellsize per step (0: off)
 mg_epsilon = 1e-6      # Multigrid tolerance (residual relative to rms(delta))
 
 # Time stepping and output
-nsteps           = 20  # Coarse steps, uniform in log(a)
+nsteps           = 20  # Coarse steps, uniform in log(a) (timestep_method = fixed)
+# timestep_method  = fixed # fixed (nsteps) or ramses (adaptive: Courant + free fall per level, da/a per step)
+# courant_factor   = 0.5   # ramses: Courant factor (particle displacement / cell size and free-fall time)
+# max_da_over_a    = 0.1   # ramses: largest change of a per coarse step
 output_redshifts = 3, 1, 0
 output_folder    = .
 label            = test
@@ -38,7 +41,9 @@ pofk_ngrid       = 64
 output_gadget    = false
 output_images    = false # A PNG of the particles in a slab through the middle of the box at the outputs
 
-# Gravity: LCDM, Symmetron or Dilaton (the fifth force of the scalar field, solved on the AMR grid)
+# Gravity: LCDM, Symmetron, Dilaton, f(R) or DGP (the fifth force of the scalar field, solved on the AMR grid), or
+# FadingDarkSector / CoupledQuintessence (background, G_eff and friction; no field solve), or CovariantDarkScattering
+# (wCDM and the CDM drag)
 gravity_model    = LCDM
 # symmetron_assb   = 0.5 # Symmetry breaking scale factor
 # symmetron_beta   = 1.0 # Coupling
@@ -50,3 +55,31 @@ gravity_model    = LCDM
 # dilaton_r        = 1.0   # Mass m(a) = m0 a^-r (r <= 3/2; 3/2 is the original dilaton)
 # dilaton_xi       = 1e-3  # H0 / m0 (range today c/H0 xi = 3 Mpc/h)
 # dilaton_start_redshift = 4 # Solve for the field from here on (LCDM before)
+# fofr_fR0         = 1e-5  # f(R) (Hu-Sawicki): |f_R0|
+# fofr_n           = 1     # The index n
+# fofr_start_redshift = -1 # Solve for the field from here on (LCDM before; < 0: at all times)
+# fofr_screened_cutoff = 0 # The sub-step solves leave out refined leaves with |f_R|/|f_R_bar| below this (0: off)
+# scalar_truncation_level = -1 # The scalar field (any model) solved only up to this refinement level, interpolated to
+#                              # finer leaves (Barreira, Bose & Li 2015; -1: off; uses a full multigrid hierarchy)
+# dgp_rcH0         = 1.0   # DGP (normal branch): the cross-over scale rc H0 / c
+# dgp_cross_stencil = standard # DGP: the mixed derivatives of the non-linear term, standard or plaquette (AMRDGPSolver.h)
+# dgp_epsilon      = 1e-6  # DGP: residual < this * rms of the linear source OmegaM a delta / beta
+# fds_c            = -0.85 # FadingDarkSector: V ~ exp(-c phi) (the paper's best fit)
+# fds_cprime       = 0.05  # m_DM ~ exp(-c' phi): the CDM feels G (1 + 2 c'^2)
+# cq_lambda        = 0.5   # CoupledQuintessence: V ~ exp(-lambda phi) (FDS: lambda = c, beta = c')
+# cq_beta          = 0.05  # m_DM ~ exp(-beta phi)
+# ds_w             = -0.98 # CovariantDarkScattering: w of the dark energy
+# cds_alpha        = 1.0   # CovariantDarkScattering: the CDM drag alpha a^3 / (Omega_c0 E) per ln a
+# ic_growth        = model # FDS/CQ/CovariantDarkScattering: pk_file is the model's P(k, z = 0) (model) or LCDM's (LCDM: the same initial
+#                          # amplitude as an LCDM run)
+
+# CDM and baryons as two sets of particles (Npart_1D^3 of each), IC from the CDM and baryon transfer functions at
+# zini. transfer_file also works with one set of particles (the CDM+baryon P(k, zini) of the transfer functions
+# instead of pk_file / sigma8). Tables: SimulationCode's ./nbody --write-transfers parameterfile.lua file
+# particle_baryons = true
+# transfer_source  = tables # tables, camb (the transfer info file) or class (the root of a run)
+# transfer_file    = tables.txt
+# baryon_lattice   = same   # same (as the CDM) or offset (half a particle spacing)
+# A_s              = 2.1e-9 # camb, class: the primordial amplitude (tables have their own); also k_pivot_mpc
+# class_gauge      = synchronous # class: synchronous or newtonian
+# OmegaR           = 0      # Background radiation (default 0, or that of the tables with transfer_source = tables)

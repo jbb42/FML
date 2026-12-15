@@ -5,6 +5,7 @@
 <hr/>
 
 <p class="page-toc">
+<a href="index.php">Back to the main page</a><br>
 <a href="documentation.php">Back to the documentation</a><br>
 <a href="#Overview">1. Overview: gas dynamics</a><br>
 <a href="#FiniteVolume">2. Finite-volume Euler equations (FML::HYDRODYNAMICS)</a><br>
@@ -25,6 +26,7 @@ FML has two independent, header-only solvers for an ideal gas, a grid code and a
 <ul>
 <li><a href="#FiniteVolume" style="display: inline">$\texttt{FML::HYDRODYNAMICS}$</a>: Riemann solvers (Rusanov, HLLE, HLLC), an exact Riemann solver as a reference, and a conservative finite-volume solver on a uniform Cartesian grid in 1D, 2D and 3D.</li>
 <li><a href="#SPH" style="display: inline">$\texttt{FML::SPH}$</a>: conservative density&ndash;energy smoothed particle hydrodynamics with adaptive smoothing lengths in 1D, 2D and 3D.</li>
+<li>Planned: an AREPO-style moving-mesh solver. Its building block, an exact MPI-parallel <a href="tesselation.php" style="display: inline">periodic Voronoi tessellation</a> with cell volumes, face areas and normals that follows moving points, is done.</li>
 </ul>
 <p>
 Both run in serial, with MPI (slabs in $x$, empty tasks allowed, no global gathers) and OpenMP, and need neither FFTW nor GSL. Both take gravity (or any external force) through a callback and can evolve the gas in a prescribed expanding background, but neither is coupled to SimulationCode yet. Units are the user's: any consistent length, mass and time.
@@ -39,6 +41,10 @@ Both run in serial, with MPI (slabs in $x$, empty tasks allowed, no global gathe
 <p>
 The solver evolves the conserved density, momentum and total energy, $\partial_t U + \nabla\cdot F(U) = S$, with the fluxes at the cell faces from a Riemann solver. Second order in space uses limited linear reconstruction of the primitive variables (generalised minmod/MC slopes), and the time stepping is SSPRK2 with a global CFL time step. A Sod shock tube:
 </p>
+<p>
+The standard test is the shock tube of <a href="https://doi.org/10.1016/0021-9991(78)90023-2" style="display: inline">Sod (1978)</a>.
+</p>
+
 
 <pre class="prettyprint">
 #include &lt;FML/Hydrodynamics/FiniteVolume.h&gt;

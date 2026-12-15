@@ -27,7 +27,7 @@
 A <a href="fftwgrid.php" style="display: inline">$\texttt{FFTWGrid}$</a> is split over the MPI tasks in slabs along $x$. That is simple and fast, but a slab decomposition can use at most $N_{\rm mesh}$ tasks (one $x$-slice each) and FFTW-MPI needs the number of tasks to divide $N_{\rm mesh}$. A <b>pencil</b> decomposition splits two axes over a $P_0\times P_1$ grid of tasks, so up to $N_{\rm mesh}^2$ tasks can share a grid. A $\texttt{PencilGrid}$ made without a domain spreads any $N_{\rm mesh}$ over its pencils; on the uniform pencils of <tt>FML::pencil_domain(px, py)</tt> (what the codes use) $N_{\rm mesh}$ must be divisible by $p_x$ and $p_y$.
 </p>
 <p>
-$\texttt{PencilGrid<N>}$ ($N = 2, 3$; <tt>PencilDomain/PencilGrid.h</tt>) is a real field on pencils with in-place real-to-complex FFTs by MPI transposes. It has the same interface and conventions as $\texttt{FFTWGrid}$: positions in $[0,1)$, wave-vectors $2\pi n$, the forward transform normalized by $1/N_{\rm mesh}^N$, local coordinates and indices, range loops over indices. The grid code of FML is written against this common interface (<tt>FFTWGrid/GridInterface.h</tt>), so the library, the N-body code and the snapshot analyzer run on slabs or on pencils with the same results. Slabs are the default; nothing changes for existing code.
+$\texttt{PencilGrid&lt;N&gt;}$ ($N = 2, 3$; <tt>PencilDomain/PencilGrid.h</tt>) is a real field on pencils with in-place real-to-complex FFTs by MPI transposes. It has the same interface and conventions as $\texttt{FFTWGrid}$: positions in $[0,1)$, wave-vectors $2\pi n$, the forward transform normalized by $1/N_{\rm mesh}^N$, local coordinates and indices, range loops over indices. The grid code of FML is written against this common interface (<tt>FFTWGrid/GridInterface.h</tt>), so the library, the N-body code and the snapshot analyzer run on slabs or on pencils with the same results. Slabs are the default; nothing changes for existing code.
 </p>
 <p>
 On few tasks slabs are a little faster (FFTW does no transposes there). Use pencils when the number of tasks approaches $N_{\rm mesh}$. Pencils need <tt>USE_MPI</tt> and <tt>USE_FFTW</tt>.
@@ -62,11 +62,11 @@ The particles live on the task of their cells, so set the global domain to penci
 <div style="text-align: center">
 <div style="width:760px;display: inline-block;text-align: left">
 <pre class="prettyprint">
-FML::set_domain(FML::pencil_domain());     // or FML::pencil_domain(px, py)
+FML::set_default_particle_domain(FML::pencil_domain());     // or FML::pencil_domain(px, py)
 
-// A grid on FML::domain (make_grid works for FFTWGrid, PencilGrid, ...)
+// A grid on FML::default_particle_domain (make_grid works for FFTWGrid, PencilGrid, ...)
 using Grid = FML::GRID::PencilGrid&lt;3&gt;;
-auto grid = FML::GRID::make_grid&lt;Grid&gt;(Nmesh, n_extra_left, n_extra_right);
+auto grid = FML::GRID::make_grid&lt;Grid&gt;(Nmesh, n_extra_left, n_extra_right, FML::default_particle_domain);
 
 grid.fill_real_grid([](std::array&lt;double, 3&gt; &amp; x) { return std::sin(2 * M_PI * x[0]); });
 grid.fftw_r2c();                            // normalized by 1/Nmesh^3
@@ -79,7 +79,7 @@ for (auto &amp;&amp; index : grid.get_fourier_range()) {
 grid.fftw_c2r();
 grid.communicate_boundaries();
 
-FML::PARTICLE::MPIParticles&lt;Particle&gt; part;   // on FML::domain when created
+FML::PARTICLE::MPIParticles&lt;Particle&gt; part;   // on FML::default_particle_domain when created
 </pre>
 </div>
 </div>
@@ -92,13 +92,14 @@ The methods have the names and meaning of $\texttt{FFTWGrid}$. The differences: 
 </header>
 <hr/>
 
+<div class="table-responsive">
 <table class="table table-striped table-condensed">
 <thead><tr><th>Code</th><th>How to get pencils</th></tr></thead>
 <tbody>
 <tr><td><a href="nbodycode.php" style="display: inline">SimulationCode</a></td><td><tt>make USE_PENCIL_GRID=true</tt>. The pencils are <tt>FML_PENCILS="px py"</tt> from the environment, or as square as possible. Every gravity model, COLA, lightcones, neutrinos, ICs and every output and analysis work on both.</td></tr>
 <tr><td><a href="snapshotanalyzer.php" style="display: inline">SnapshotAnalyzer</a></td><td><tt>make USE_PENCIL_GRID=true</tt> (the same <tt>FML_PENCILS</tt>); every analysis works on both.</td></tr>
 <tr><td>FML/Analysis</td><td><tt>-DFML_ANALYSIS_PENCIL_GRID</tt> (the grids are <tt>AnalysisGrid&lt;N&gt;</tt>).</td></tr>
-<tr><td><a href="survey.php" style="display: inline">Survey</a></td><td><tt>-DFML_SURVEY_PENCIL_MESH</tt>: the survey meshes on the pencils of <tt>FML::domain</tt>.</td></tr>
+<tr><td><a href="survey.php" style="display: inline">Survey</a></td><td><tt>-DFML_SURVEY_PENCIL_MESH</tt>: the survey meshes on the pencils of <tt>FML::default_particle_domain</tt>.</td></tr>
 <tr><td>Library functions on grids</td><td>Templated on the grid: pass a $\texttt{PencilGrid}$. Power spectra, polyspectra and multipoles, random fields, LPT, smoothing, Hessians, NUFFT, the multigrid solvers, voids, morphology, cosmic web, hybrid bias, sheet interpolation, glass ICs and more. Some take the grid type as a template argument, e.g. <tt>RSDReconstructionFourierMethod&lt;N, T, FML::GRID::PencilGrid&gt;</tt>.</td></tr>
 <tr><td><a href="lpt.php#ArbitraryOrder" style="display: inline">EdS arbitrary-order LPT</a></td><td><tt>compute_eds_lpt(input, options)</tt> with a $\texttt{PencilGrid}$ input: computed natively on pencils.</td></tr>
 <tr><td>Particle methods</td><td>On the domain of the particles: <a href="fof.php" style="display: inline">FoF</a> (<tt>FoFDomain.h</tt>), <a href="tesselation.php" style="display: inline">Delaunay</a> and <a href="dtfe.php" style="display: inline">DTFE</a> (<tt>MPIPeriodicDelaunay(domain)</tt>, <tt>DTFE(domain)</tt>), SPH, the GADGET / HDF5 / RAMSES readers.</td></tr>
@@ -106,6 +107,7 @@ The methods have the names and meaning of $\texttt{FFTWGrid}$. The differences: 
 <tr><td>Flat-sky weak lensing</td><td><tt>shear_from_convergence</tt> on a <tt>PencilGrid&lt;2&gt;</tt>.</td></tr>
 </tbody>
 </table>
+</div>
 <p>
 Not yet on pencils: the field-level inference code (only its distributed mesh assignment).
 </p>
@@ -151,7 +153,7 @@ void my_filter(Grid&lt;N&gt; &amp; grid) {
 <hr/>
 
 <p>
-For complex fields (e.g. a wave function) there are complex-to-complex grids with the same interface: $\texttt{CFFTWGrid<N>}$ (<tt>FFTWGrid/CFFTWGrid.h</tt>, FFTW-MPI slabs) and $\texttt{CPencilGrid<N>}$ (<tt>PencilDomain/CPencilGrid.h</tt>, pencils). The values in position space are complex, and the Fourier grid has all $N_{\rm mesh}^N$ modes: every mode has multiplicity 1 and the integer wave-vector is in $(-N/2, N/2]$ along every axis. The transforms are <tt>fftw_forward()</tt> (normalized by $1/N_{\rm mesh}^N$) and <tt>fftw_backward()</tt>. $\texttt{CFFTWGrid}$ also accepts FFTW's uneven slabs (any $N_{\rm mesh}$).
+For complex fields (e.g. a wave function) there are complex-to-complex grids with the same interface: $\texttt{CFFTWGrid&lt;N&gt;}$ (<tt>FFTWGrid/CFFTWGrid.h</tt>, FFTW-MPI slabs) and $\texttt{CPencilGrid&lt;N&gt;}$ (<tt>PencilDomain/CPencilGrid.h</tt>, pencils). The values in position space are complex, and the Fourier grid has all $N_{\rm mesh}^N$ modes: every mode has multiplicity 1 and the integer wave-vector is in $(-N/2, N/2]$ along every axis. The transforms are <tt>fftw_forward()</tt> (normalized by $1/N_{\rm mesh}^N$) and <tt>fftw_backward()</tt>. $\texttt{CFFTWGrid}$ also accepts FFTW's uneven slabs (any $N_{\rm mesh}$).
 </p>
 <p>
 The Schr&ouml;dinger&ndash;Poisson (wave dark matter) solver in <tt>FML/WaveDarkMatter</tt> runs on either: <tt>FML::WAVEDM::Solver</tt> on slabs, <tt>SolverT&lt;FML::GRID::CPencilGrid&lt;3&gt;&gt;</tt> on pencils. Its checkpoints are independent of the decomposition: a run written on slabs can be restarted on pencils and on another number of tasks.

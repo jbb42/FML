@@ -105,6 +105,22 @@ lattice of the initial conditions gives spurious forces and the growth of the in
 scatters by 40-70%; with the fiducial settings (half-cell lattice offset, discrete_4pt kernel up to 3x and discrete_2pt beyond) the growth on
 the largest scales is right to < 1.5% with < 1% scatter between modes.
 
+## Accuracy of the PM settings (`check_pm_settings.py`)
+
+```bash
+python3 tests/check_pm_settings.py ./nbody /tmp/pmsettings   # about 1-3 minutes, needs numpy
+```
+
+The quick cases of the PM settings study (backlog item 59): 64^3 particles in 200 Mpc/h to z = 0 with the baseline
+(COLA, CIC, 1x grid, 20 steps), the two recommended force settings (2x CIC grid; TSC + interlacing 2 + deconvolution
+on the 1x grid), the NUFFT, FastPM stepping on a 2x grid, the discrete_4pt Laplacian and the lattice-calibrated early
+force, each against a converged run of the code (3x grid, PCS + interlacing 2, 100 log steps, no COLA). Checks the
+converged P(k) against its stored values (`pm_settings_reference.json`, 0.5%), the error of each setting at
+k_Ny/8, k_Ny/4 and k_Ny/2 against the stored error (TOL = 0.5%), and the ordering found in the study (the recommended
+settings within 5% of the converged run at k_Ny/2, the 1x CIC grid more than 10% low). The stored values are the
+same for 2 and 4 MPI ranks to all printed digits. The pre-fix discrete_4pt Laplacian (-96% at k_Ny/2) fails it.
+After an intended change of the results, rewrite the reference with `--write-reference`.
+
 ## Lightcone (`check_lightcone.py`)
 
 ```bash
@@ -175,33 +191,6 @@ before the source factors were included).
 Small simulations covering all the main code paths, for checking that a change does not change the
 results (or only changes what it should). See `regression/README.md`.
 
-
-`test_gravity_short_range` checks the model-owned unscreened mesh/pair split,
-analytic Yukawa limits/ranges, the inherited finite-k fallback for new models,
-an independent particle kick and collective model validation. Run in serial and
-with 1/2/4 MPI ranks; see [../SHORT_RANGE.md](../SHORT_RANGE.md) for end-to-end runs.
-
-
-`benchmark_clustered_force` is an optional longer static GR experiment, outside
-`make run` and CTest. Build it explicitly and run
-`python3 regression/clustered_force.py --binary ./benchmark_clustered_force --output /tmp/fml-clustered`.
-Add `--mpi` for 1/2/4-rank comparisons and `--plot` for matplotlib PNG/PDF figures.
-See [../CLUSTERED_FORCE.md](../CLUSTERED_FORCE.md) for fixtures, independent
-softened Ewald references, diagnostics and limits.
-
-
-`benchmark_short_range_dynamics` is an optional longer trajectory experiment.
-It compares actual SimulationCode steps with adaptive direct Ewald evolution,
-including synchronized velocities, timestep convergence, periodic unwrapping and
-MPI ownership migration. Build the target explicitly and run
-`python3 regression/short_range_dynamics.py --binary ./benchmark_short_range_dynamics --output /tmp/fml-dynamics`.
-See [../DYNAMICS.md](../DYNAMICS.md) for the fixture-specific refinement grids,
-reference tolerances, plotting/MPI options and scope.
-
-
-`regression/short_range_cola.py` validates common-timestep short forces in COLA
-with Quinn/Tassev, nonzero 1LPT/2LPT and scale-dependent frames, physical state
-restoration, timestep refinement, interlacing, lightcone transparency and MPI.
-Build `test_short_range_simulation` explicitly (Make or CMake); see
-[../COLA_SHORT_RANGE.md](../COLA_SHORT_RANGE.md) for the supported combinations
-and independent frame/body reference. The longer suite is outside default CTest.
+The short-range force (PM + P3M/TreePM, backlog item 47) was removed from SimulationCode in November 2026, with
+its tests; TreePMCode (`../../TreePMCode`) has it now. Frozen reference runs of the removed implementation and the
+clustered-force experiment are in [../../ShortRangeGravity/tests](../../ShortRangeGravity/tests/simcode_reference/README.md).

@@ -1,17 +1,38 @@
 \chapter{Sampling, optimisation and cosmology fitting}\label{ch:sampling-fitting}
-\chapterstatus{written}{2026-11-14}
+\chapterstatus{written}{2026-12-04}
 
-General samplers and optimisers for any posterior (adaptive Metropolis--Hastings, Hamiltonian Monte Carlo, Nelder--Mead with profile
-likelihoods), convergence diagnostics, and the program \file{./mcmc} that fits cosmological parameters to supernova, BAO and CMB data with
-the Einstein--Boltzmann solver as the theory.
+General samplers and optimisers for any posterior (adaptive Metropolis--Hastings, an affine-invariant ensemble sampler, Hamiltonian Monte Carlo,
+microcanonical samplers, Nelder--Mead with profile likelihoods), nested sampling for the Bayesian evidence, importance reweighting of existing
+chains, convergence diagnostics, and the program \file{./mcmc} that fits cosmological parameters to supernova, BAO and CMB data with the
+Einstein--Boltzmann solver as the theory. \Cref{tab:fit-samplers} says which method to use when.
 
 \begin{modulebox}{MCMC, CosmologyFitting}
 \nsp{FML::MCMC}: \file{MCMC/Posterior.h} (\cls{Posterior}, \cls{SampledParameter}), \file{MCMC/Sampler.h} (\cls{Sampler}), \file{MCMC/Minimizer.h}
-(\cls{Minimizer}), \file{MCMC/HMC.h} (\code{run_hmc}, \cls{HMCOptions}, \cls{HMCMass}), \file{MCMC/HMCCheckpoint.h}, \file{MCMC/Diagnostics.h}
+(\cls{Minimizer}), \file{MCMC/HMC.h} (\code{run_hmc}, \cls{HMCOptions}, \cls{HMCMass}), \file{MCMC/HMCCheckpoint.h}, \file{MCMC/Chains.h}, \file{MCMC/Importance.h}, \file{MCMC/NestedSampler.h} (\code{run_nested}), \file{MCMC/EnsembleSampler.h} (\code{run_ensemble}), \file{MCMC/MCLMC.h} (\code{run_mclmc}, \cls{MCLMCOptions}, \cls{MCLMCPreconditioner}), \file{MCMC/Diagnostics.h}
 (\code{diagnose_chains}), \file{MCMC/Parallel.h}. \nsp{FML::COSMOLOGY::FITTING}: \file{CosmologyFitting/Theory.h}, \file{Likelihoods.h},
 \file{SampledParameterMap.h}; the program \file{CosmologyFitting/mcmc} with parameter files in \file{params/} and data in \file{external/}.\par
-Documentation: \file{MCMC/README.md}, \file{CosmologyFitting/README.md}. Tests: \file{MCMC/tests}, \file{CosmologyFitting/tests}.
+Documentation: \file{MCMC/README.md}, \file{CosmologyFitting/README.md}, the plan of further capabilities \file{MCMC/Plan.md}. Tests:
+\file{MCMC/tests}, \file{CosmologyFitting/tests}.
 \end{modulebox}
+
+\begin{table}[htbp]
+\centering\small
+\caption{The samplers of \file{FML/MCMC} and when to use them. All take a \cls{Posterior} (except HMC and MCLMC, which need a potential with its
+gradient), run in parallel over MPI processes and threads, write GetDist chains and can resume from checkpoints.}\label{tab:fit-samplers}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.38\textwidth}>{\raggedright\arraybackslash}p{0.27\textwidth}}
+\toprule
+Method & Use for & In \file{./mcmc} \\
+\midrule
+\cls{Sampler} (\cref{sec:fit-mh}) & the default; expensive likelihoods with fast nuisance parameters, a covmat at hand & \code{sampler = mcmc} \\
+\code{run_ensemble} (\cref{sec:fit-ensemble}) & cheap likelihoods, correlated or badly scaled parameters, no covmat & \code{sampler = ensemble} \\
+\code{run_nested} (\cref{sec:fit-nested}) & the evidence for model comparison; multimodal posteriors (slice sampling, or ellipsoids in a few dimensions) & \code{sampler = nested} \\
+importance reweighting (\cref{sec:fit-importance}) & adding or changing a likelihood or prior without sampling again & \code{importance_chains} \\
+\code{run_hmc}, \code{run_mclmc} (\cref{sec:fit-hmc,sec:fit-mclmc}) & many parameters with gradients (field-level inference) & --- \\
+\cls{Minimizer} (\cref{sec:fit-minimizer}) & best fits, profile likelihoods, Hessian covariances & \code{sampler = minimize}, \code{hessian} \\
+\cls{Posterior} evaluation & one point: each likelihood's $\chi^2$ and time, the speeds of the parameters & \code{sampler = evaluate} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Metropolis--Hastings}\label{sec:fit-mh}
 
@@ -19,8 +40,24 @@ Documentation: \file{MCMC/README.md}, \file{CosmologyFitting/README.md}. Tests: 
 Gaussian priors and a proposal step, derived parameters, and a likelihood function. During burn-in the proposal covariance and scale adapt towards 25\%
 acceptance \cite{Haario2001}; at the end of burn-in the covariance pooled from all chains is frozen, so the sampling phase is an exact Markov chain. Points
 where the likelihood throws or is not finite are rejected. Fast parameters (e.g.\ likelihood nuisances, for which the theory is cached) get extra updates along
-their conditional covariance \cite{Lewis2013}. The run stops when every chain has enough samples and the multivariate Gelman--Rubin $R-1$ (the largest eigenvalue
-of $W^{-1}B$, as CosmoMC and Cobaya \cite{Gelman1992}) is below the threshold. Checkpoints hold the complete chain state, so a resumed run continues exactly as
+their conditional covariance \cite{Lewis2013}. The slow move draws only the slow Cholesky coordinates
+($z_{\rm fast}=0$ in $Lz$), moving fast parameters along their regression on the slow ones; its scale depends on the
+number of slow coordinates. Fast-only moves set $z_{\rm slow}=0$ and have a separately tuned scale. The run stops when every chain has enough samples and the multivariate Gelman--Rubin $R-1$ (the largest eigenvalue
+of $W^{-1}B$, as CosmoMC and Cobaya \cite{Gelman1992}) is below the threshold. Optionally the tails must also agree, as in Cobaya: the standard
+deviation over the chains of the bounds of the central 95\% interval, in units of the posterior width, must be small (\code{Rminus1_cl_stop}); and the
+smallest bulk/tail effective sample size of the sampled parameters (\cref{sec:fit-diagnostics}) must reach \code{min_ess}, which is also the stopping
+rule for a single chain. The proposal is Gaussian or, as in CosmoMC and Cobaya, along one direction of a cycling random orthonormal basis with an
+exponential/Gaussian mixture for the length (\code{ProposalKind::RandomDirection}). With \code{hessian_covmat} the initial proposal is the inverse
+Hessian of $-\ln P$ at the best fit, as MontePython's inverse Fisher matrix.
+
+Parameters can be grouped into any number of speed blocks (\code{speed_block}), slowest first; an update of a block draws only its coordinates
+of $Lz$, so its parameters move with their covariance and the faster ones along their regression, and each block gets its own oversampling and
+scale. With \code{measure_speeds} the sampler times evaluations that change one block only and updates block $b$ $(t_0/t_b)^{0.4}$ times per
+step, as Cobaya. With \code{drag}, the faster parameters are dragged along each slow proposal \cite{Neal2005,Lewis2013}: $n-1$ fast updates
+under $\pi(y)^{1-i/n}\pi(y+v)^{i/n}$, and the proposal is accepted with the mean of $\ln\pi(y_i+v)-\ln\pi(y_i)$ along the path. This pays
+when the fast parameters depend nonlinearly on the slow ones (2.6 times the effective samples per slow evaluation in a test); for a linear
+dependence the regression already follows it. A progress file, a callback after every round (which can stop the run) and a test for stuck
+chains monitor long runs; covariance files are matched by parameter name, including other codes' names. Checkpoints hold the complete chain state, so a resumed run continues exactly as
 an uninterrupted one, with any number of processes. Output is in GetDist format.
 
 \section{Hamiltonian Monte Carlo}\label{sec:fit-hmc}
@@ -31,12 +68,90 @@ recorded) followed by parameters with a diagonal mass adapted in Stan's windows.
 averaging \cite{HoffmanGelman2014} to a target acceptance; bounds are handled by reflection; divergences are counted. \cls{HMCState} holds the complete state
 (including the random generator and adaptation) for exact continuation, with a versioned, checksummed binary codec.
 
+\section{Microcanonical samplers: MCLMC and MAMS}\label{sec:fit-mclmc}
+
+\file{MCLMC.h} uses the same potential, recorder and execution hooks as \file{HMC.h}. The velocity $\vec u$ has unit length and follows the isokinetic
+dynamics $\dot{\vec x}=\vec u$, $\dot{\vec u}=-(I-\vec u\vec u^T)\nabla U/(d-1)$, integrated with the minimal-norm (McLachlan) scheme, two gradients per step and a
+closed-form velocity update; the energy error $\Delta E$ of a step includes the kinetic change of the velocity updates. The unadjusted sampler MCLMC
+\cite{Robnik2023MCHMC,RobnikSeljak2024MCLMC} refreshes the velocity partially after every step, $\vec u\to(\vec u+\nu\vec\xi)/|\cdot|$ with
+$\nu=\sqrt{(e^{2\epsilon/L}-1)/d}$, without accept/reject; the step is tuned so that $\langle\Delta E^2\rangle/d$ equals a target, and the bias shrinks with the
+step. MAMS \cite{Robnik2025MAMS} refreshes the velocity fully at the start of each trajectory of $n\approx L/\epsilon$ (jittered) steps and accepts with
+$\min(1,e^{-\Delta E})$, which is exact; its step is tuned by dual averaging to an acceptance of 0.9. $L$ defaults to $\sqrt d$ and is set at the end of
+warmup to $\sqrt{\sum_i{\rm Var}\,z_i}$. Preconditioning is a fixed linear change of variables (an operator $M^{-1/2}$ on a custom block, a diagonal on the
+parameters); bounded parameters reflect. The per-dimension energy error can hide a large error in a few slow directions: in a $262\,144$-dimensional
+field-level problem MCLMC tuned to $\langle\Delta E^2\rangle/d=10^{-5}$ biased the amplitude by about 30\%, while MAMS agreed with a Gibbs sampler. Prefer
+MAMS unless an unadjusted result has been checked.
+
 \section{Optimisation and profiles}\label{sec:fit-minimizer}
 
 \cls{Minimizer} maximises the posterior with the Nelder--Mead simplex with adaptive coefficients \cite{GaoHan2012} in coordinates whitened by a covariance,
 restarting around the best point until a restart gains less than a tolerance, from several starts in parallel; with fast parameters an inner simplex minimises
 them at each slow point. \code{profile} gives profile likelihoods (independent of priors and volume effects) and \code{hessian} the covariance from central
 differences with adapted steps.
+
+\section{Ensemble sampler}\label{sec:fit-ensemble}
+
+\file{MCMC/EnsembleSampler.h} is the affine-invariant ensemble sampler of Goodman and Weare \cite{GoodmanWeare2010} as in emcee \cite{ForemanMackey2013}: a set
+of walkers, each moved using the others, so that no proposal covariance is needed and linear rescalings or correlations of the parameters do not
+change the efficiency. Every step the walkers are split at random into two halves that are updated from each other, in parallel over MPI processes
+and threads. The moves are the stretch move, the walk move, differential evolution \cite{terBraak2006}, its snooker variant \cite{terBraakVrugt2008} and a
+kernel-density proposal, in weighted mixtures; each carries the Hastings factor that keeps the target invariant. The run stops when it is longer
+than 50 integrated autocorrelation times (emcee's estimator) and these have settled; three autocorrelation times are discarded as burn-in.
+
+\section{Nested sampling}\label{sec:fit-nested}
+
+\file{MCMC/NestedSampler.h} computes the Bayesian evidence $Z=\int L\,\pi\,dx$ by nested sampling \cite{Skilling2006}: $n$ live points drawn from
+the prior; repeatedly the lowest-likelihood point is removed, with the prior volume shrinking on average by $e^{-1/n}$, and replaced by a prior
+point of higher likelihood. As in PolyChord \cite{Handley2015}, replacements are made by slice sampling in the unit hypercube of the prior,
+along directions whitened by the covariance of the live points. Several points are replaced per iteration, so that MPI processes and threads
+work in parallel; the volume bookkeeping counts the live points removed one by one. The error of $\ln Z$ follows from simulating the shrinkage
+factors $t\sim{\rm Beta}(n,1)$; it agrees with the scatter over seeds. The dead points, weighted by $L_i\,\Delta X_i/Z$, are the posterior.
+As in PolyChord the live points are clustered: the connected components of their $k$-nearest-neighbour graph become separate clusters with
+their own volumes $X_c$, new points go to cluster $c$ with probability $X_c/\sum X$ and use its whitening, and every final cluster
+has a local evidence; for two modes these are the evidences of the modes.
+
+With \code{method = "ellipsoid"} the replacements are drawn as in MultiNest \cite{FerozHobson2008,Feroz2009}: uniformly from a union of
+ellipsoids bounding each cluster's live points in the unit hypercube, rejecting points below the threshold. One ellipsoid, the covariance of
+the points scaled to enclose them all, is split recursively by 2-means while the two children have less than half the parent's volume; no
+ellipsoid is smaller than its expected volume $X_c\,m/n_c$ for $m$ of the cluster's $n_c$ points, and each is enlarged by a factor
+(\code{enlargement}, 1.5). A point inside $q$ ellipsoids is kept with probability $1/q$, so the draws are uniform on the union. The bounds are
+rebuilt every \code{update_every} dead points and stored in the checkpoint, so clustering, local evidences, the simulated errors, MPI and
+exact resume are unchanged. MultiNest's stopping rule is available as \code{evidence_tolerance}: stop when
+$\ln\big(Z+\sum_cX_cL_{\max,c}\big)-\ln Z$ falls below it. Ellipsoids are much cheaper in a few to about fifteen dimensions with roughly
+Gaussian posteriors: an 11-dimensional Gaussian correlated along a chain (as a BACCO $P(k)$ fit) needs 100 times fewer likelihood
+evaluations than slice sampling, and the DESI BAO evidence of \cref{sec:fit-cosmology} takes 2\,277 evaluations instead of 110\,000 with the
+same result. Slice sampling stays the default, as it scales better with dimension and follows curved degeneracies.
+
+\section{Importance reweighting}\label{sec:fit-importance}
+
+\file{MCMC/Importance.h} gives the samples of an existing run new weights for a changed posterior, without sampling again (as Cobaya's post-processing and
+MontePython's importance sampling): a row $x$ with weight $w$ gets $w\,P_{\rm new}(x)/P_{\rm old}(x)$, from the stored $-\ln P_{\rm old}$ and either a new
+posterior (\code{importance_reweight}) or an extra term $\ln L_{\rm add}$ (\code{importance_add}); new derived parameters are added. It costs one evaluation
+per distinct sample, spread over MPI processes and threads. The result is only as good as the overlap: Kish's effective sample size $(\sum w)^2/\sum w^2$
+before and after shows how many samples are left. \file{MCMC/Chains.h} reads and writes GetDist chains (\code{read_chains}, with GetDist's
+\code{skip} and \code{thin}) and computes weighted statistics. In \code{./mcmc}, \code{importance_chains} selects it; adding BBN to DESI DR2 BAO chains
+leaves 24\% of the effective samples and gives $H_0=68.56\pm0.60$.
+
+\begin{cppcode}[The evidence, an ensemble run and importance reweighting for the same posterior]
+#include <FML/MCMC/NestedSampler.h>
+#include <FML/MCMC/EnsembleSampler.h>
+#include <FML/MCMC/Importance.h>
+using namespace FML::MCMC;
+Posterior post(params, derived_names, derived_labels, like);
+
+NestedOptions no;                       // n_live = 25 d, num_repeats = 5 d
+// no.method = "ellipsoid";             // MultiNest-like bounds instead of slice sampling
+no.output_root = "chains/model_ns";
+NestedResult ns = run_nested(post, no); // ns.logZ, ns.logZ_err, ns.posterior
+
+EnsembleOptions eo;                     // walkers = max(4 d, 16), stops at 50 tau
+eo.moves = {{EnsembleMove::DE, 0.8}, {EnsembleMove::DESnooker, 0.2}};
+EnsembleResult ens = run_ensemble(post, eo); // ens.posterior, ens.tau
+
+auto chains = read_chains("chains/model_ns"); // or any GetDist chains
+auto rw = importance_add(chains, {"omega_b"}, extra_likelihood);
+std::cout << importance_report(rw);     // effective samples left
+\end{cppcode}
 
 \section{Diagnostics}\label{sec:fit-diagnostics}
 
@@ -46,8 +161,15 @@ minimum of the 5\% and 95\% quantile-indicator ESS. Degenerate cases (too few ch
 than numbers. $\hat R<1.01$ and ESS above $\sim100$ per chain are screening criteria, not guarantees.
 
 \begin{validation}[Validation: samplers]
-Sampler: correlated Gaussians, priors, rejected regions, GetDist output, fast/slow and checkpoint/resume. HMC: diagonal mass adaptation over six decades of
-variance, an operator mass block coupled to parameters, reflection at bounds. Minimiser: a 4D Gaussian with a prior (maximum to $<0.005\sigma$), Rosenbrock
+Sampler: correlated Gaussians, priors, rejected regions, GetDist output, fast/slow and checkpoint/resume. Importance reweighting: an extra Gaussian likelihood
+(exact posterior), a full new posterior, a narrower prior (half-normal), the identity, identical results on 1--4 MPI processes. Nested sampling:
+exact $\ln Z$ for correlated Gaussians, a Gaussian prior, two modes and a likelihood that fails in part of the prior; the error of $\ln Z$
+equals the scatter over 200 seeds ($\chi^2/n=1.00$); with clustering, two modes are split in every run and their local evidences are
+unbiased. With ellipsoidal bounds: $\ln Z$ and the posterior widths of a 5D Gaussian over seeds, the two modes and their local evidences,
+an 11D correlated Gaussian ($\sigma$ to 3\%, $\rho$ to 0.003), calibration over 30 seeds, threads and resume bitwise. Speed blocks: exact numbers of evaluations per block, covariances across three blocks; dragging on a curved target; measured speeds. Ensemble sampler: the autocorrelation time of AR(1) series, every move on a skewed (Gamma)
+target, affine invariance (bitwise), six decades of scale, a prior bound, reproducibility over processes and threads. HMC: diagonal mass adaptation over six decades of
+variance, an operator mass block coupled to parameters, reflection at bounds. MCLMC/MAMS: moments of a 60-dimensional Gaussian with operator and
+diagonal preconditioners and without, a reflected half-normal parameter, the tuned energy error, reproducibility. Minimiser: a 4D Gaussian with a prior (maximum to $<0.005\sigma$), Rosenbrock
 ($2\times10^{-5}$), a maximum on a prior boundary, two peaks, fast/slow, exact profile and Hessian covariance. Diagnostics: fixtures from ArviZ 0.21.0.
 \end{validation}
 
@@ -55,16 +177,49 @@ variance, an operator mass block coupled to parameters, reflection at bounds. Mi
 
 \file{./mcmc} reads a parameter file in the format of the solver's \file{./cmb} (\cref{ch:background}): any solver parameter can be fixed, \code{sample_<name> =
 start, min, max, step} samples it (also the aliases \code{H0}, \code{omega_b}, \code{omega_cdm}, \code{Omega_m}, \code{logA}, \code{tau_reio} and
-\code{theta_MC_100}), and \code{sampler} selects \code{mcmc}, \code{minimize} (with profiles and a Hessian) or \code{hessian}. The theory is computed only as far as
+\code{theta_MC_100}), and \code{sampler} selects \code{mcmc}, \code{ensemble}, \code{nested}, \code{minimize} (with profiles and a Hessian) or
+\code{hessian}, or \code{evaluate} (one point with the $\chi^2$ and time of every likelihood and the speeds of the slow and fast
+parameters); \code{importance_chains} reweights an earlier run instead (\cref{tab:fit-samplers}). The theory is computed only as far as
 the likelihoods need: the background for supernovae; the recombination history for BAO and distance priors ($r_d$, $z_*$); the full lensed CMB spectra for the
 CMB likelihoods. The likelihoods:
 \begin{itemize}
-\item supernovae: Pantheon+ \cite{Brout2022}, DES-SN5YR \cite{DESY5} and Union3 \cite{Rubin2023}, with the absolute magnitude marginalised analytically;
+\item supernovae: Pantheon+ \cite{Brout2022}, DES-SN5YR \cite{DESY5}, DES-Dovekie \cite{Popovic2025} and Union3 \cite{Rubin2023}, with the absolute magnitude
+      marginalised analytically;
 \item BAO: DESI DR1 and DR2 with full covariance \cite{DESI2025}; BBN $\omega_b$;
+\item DESI DR1 full shape \cite{DESI2024VII}: the rotated $P_0$, $P_2$ of the six samples with their window and systematics, as DESI's own likelihood: velocileptors'
+      REPT with the loops of the linear $P_{cb}$ at the first redshift scaled by $D^4$, the linear terms and $f(k)=(P_{\theta\theta}/P_{cb})^{1/2}$ at each redshift
+      (\cref{ch:perturbation-theory}), the peak-average no-wiggle filter, AP, the physical bias basis and the counterterms and stochastic terms marginalised analytically;
 \item CMB: Planck 2018 distance priors \cite{Chen2019DP}, plik\_lite TTTEEE/TT with the low-$\ell$ TT compressed \cite{Planck2018spectra,PrinceDunkley2019}, the Planck 2018
-      lensing likelihood \cite{Planck2018lensing} (also CMB-marginalised), and an exact mock Gaussian likelihood of TT, TE, EE (and BB) for forecasts and tests.
+      lensing likelihood \cite{Planck2018lensing} (also CMB-marginalised), Planck 2018's low-$\ell$ TT (Commander) and EE (SimAll) likelihoods
+      \cite{Planck2018spectra} and the high-$\ell$ CamSpec PR4 (NPIPE) TTTEEE likelihood \cite{Rosenberg2022} with its foreground residuals and calibrations (ported from
+      Cobaya), the ACT DR6 (+ Planck PR4) lensing likelihood \cite{Madhavacheril2023,Qu2023} with its CMB-dependent normalisation and $N_1$ corrections
+      (linear in the spectra, precomputed as matrices on the bandpowers), and an exact mock Gaussian likelihood of TT, TE, EE (and BB) for forecasts and tests.
 \end{itemize}
 With several likelihoods each $\chi^2$ is a derived parameter, as are $H_0$, $\Om$, the age, $r_d$, $\theta_*$, $\sigma_8$ and $S_8$.
+
+\paragraph*{The Fading Dark Sector.} \file{params/mcmc_fds_cmb_desi_dovekie.ini} and \file{mcmc_fds_cmb_desi15_dovekie.ini} are the fits
+of Obied, Vafa \& Wu \cite{ObiedVafaWu2026} (\code{model = fading_dark_sector}, $c$ and $c'\ge0$ sampled): CamSpec PR4, the Planck low-$\ell$ TT
+and EE, ACT DR6 + Planck PR4 lensing, DESI DR2 BAO and DES-Dovekie, with the DESI DR1 full shape in the second. The nonlinear lensing and shear
+spectra can use \code{nonlinear = react}, which supports the coupled dark matter (\cref{sec:hm-react}). The full shape uses EdS loop kernels
+with the model's linear $P_{cb}$, $P_{\theta\theta}$ and growth, whereas the paper uses exact-time two-fluid kernels (CDM with the fifth force
+and the drag, baryons without). \file{tests/check_fds_kernels} computes both for the same linear $P_{cb}$: at $c=-0.85$, $c'=0.053$,
+$z=0.3$--1.5 and $k\le0.2\hMpc$ the exact-time $\delta\delta$ loop differs from EdS by $\le3\times10^{-3}$ of $P_L$ and the $\theta\theta$
+loop by $\le1\%$ of $f^2P_L$, almost all of it present in $\Lambda$CDM as well; the part due to the fifth force and the drag is
+$\le4\times10^{-4}$ and $3\times10^{-3}$. Mapped onto the DESI multipoles (\file{python/fds_kernels_dchi2.py}) the whole difference
+changes $\chi^2$ by 0.011 (0.001 after refitting $b_1$, $\alpha_0$, $\alpha_2$ and the shot noise) and the FDS-specific part by 0.001,
+against the model's $\Delta\chi^2\approx-14$ to $-20$: EdS kernels are enough for these fits.
+
+\paragraph*{Evidence, ensemble sampling and reweighting.} The same parameter file runs with any of the samplers. For DESI DR2 BAO + BBN with the
+fitted sound horizon, nested sampling gives $\ln Z=-13.63\pm0.30$ for $\Lambda$CDM and $-14.61\pm0.27$ for $w_0w_a$CDM with $w_0\in[-2,0]$,
+$w_a\in[-3,2]$: $\ln B=-0.98\pm0.40$, the better fit ($\Delta\chi^2\approx-2.9$) does not pay for the larger prior volume. The ensemble sampler
+with differential-evolution and snooker moves reaches $H_0=68.58\pm0.60$ with 80\,000 evaluations, as \cls{Sampler}. Adding BBN to DESI-only
+chains by importance reweighting takes 1.6 minutes instead of 16 for a new run and gives the same $H_0$ to $0.03\sigma$.
+\begin{paramfile}[Nested sampling, the ensemble sampler and importance reweighting from the command line]
+./mcmc params/mcmc_desi_bbn.ini mcmc_sound_horizon=fit sampler=nested mcmc_output=chains/lcdm_ns
+./mcmc params/mcmc_desi_bbn.ini sampler=ensemble ensemble_moves=de:0.8,snooker:0.2
+./mcmc params/mcmc_desi_bbn.ini likelihoods=desi_dr2 mcmc_output=chains/desi
+./mcmc params/mcmc_desi_bbn.ini importance_chains=chains/desi mcmc_output=chains/desi_bbn
+\end{paramfile}
 
 \begin{paramfile}[A w0wa fit to DESI DR2, Planck distance priors and Pantheon+]
 model       = w0wa
@@ -81,9 +236,11 @@ mcmc_output = chains/w0wa
 \begin{validation}[Validation: cosmology fitting]
 Distances against independent integrals, $r_d$ against CLASS to $10^{-4}$, the distance priors at the Planck best fit within $0.3\sigma$; plik\_lite equal to planck-lite-py
 to $10^{-13}$ in $\ln L$ and the lensing likelihood equal to Cobaya's to $10^{-14}$; supernova likelihoods equal to an independent Python implementation to $10^{-5}$ in
-$\chi^2$. DESI DR2 + BBN gives $\Om=0.2975\pm0.0085$, $hr_d=101.53\pm0.72$\,Mpc, $H_0=68.53\pm0.60$, as the DESI analysis. DESI DR2 + distance priors + Pantheon+ in $w_0w_a$:
+$\chi^2$; the Planck low-$\ell$ TT and EE likelihoods equal to Cobaya's to $10^{-14}$ in $\ln L$ and CamSpec PR4 to $10^{-8}$ (relative) in $\chi^2$, ACT DR6 lensing equal to act\_dr6\_lenslike to $10^{-14}$; DESI DR1 full shape equal to DESI's code path (velocileptors) to $10^{-7}$ in $\ln L$ for the same
+linear inputs, whose $P_{cb}$ agrees with CAMB's to $10^{-4}$. DESI DR2 + BBN gives $\Om=0.2975\pm0.0085$, $hr_d=101.53\pm0.72$\,Mpc, $H_0=68.53\pm0.60$, as the DESI analysis. DESI DR2 + distance priors + Pantheon+ in $w_0w_a$:
 $w_0=-0.848\pm0.054$, $w_a=-0.55\pm0.22$, $\Delta\chi^2=-7.6$ against $\Lambda$CDM. The plik\_lite (+ lensing) best fit agrees with the Planck 2018 best-fit parameters to a
-fraction of $\sigma$; mock CMB fits with isocurvature, tensors or ultralight axions recover the fiducial values.
+fraction of $\sigma$; mock CMB fits with isocurvature, tensors or ultralight axions recover the fiducial values. With DESI DR2 BAO + BBN, the
+posteriors of nested sampling, the ensemble sampler and importance reweighting agree with \cls{Sampler}'s to $\le0.06\sigma$.
 \end{validation}
 
 \begin{figure}[htbp]

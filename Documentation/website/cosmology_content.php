@@ -15,10 +15,10 @@
 <a href="#Lensing">6. Lensing, nonlinear power and two-point functions</a><br>
 <a href="#Tensors">7. Tensor and isocurvature modes</a><br>
 <a href="#Models">8. Complete model catalogue</a><br>
-<a href="#Usage">9. Running the solver</a><br>
-<a href="#Validation">10. Validation against CLASS and CAMB</a><br>
-<a href="#References">Method references and scope</a><br>
-<a href="#Axion">Mixed ultralight-axion dark matter</a><br>
+<a href="#Axion">9. Mixed ultralight-axion dark matter</a><br>
+<a href="#Usage">10. Running the solver</a><br>
+<a href="#Validation">11. Validation against CLASS and CAMB</a><br>
+<a href="#References">12. Method references and scope</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -92,7 +92,7 @@ $$\delta_{\rm CDM}' = \frac{ck}{\mathcal{H}}v_{\rm CDM} - 3\Phi',\quad v_{\rm CD
 $$\delta_b' = \frac{ck}{\mathcal{H}}v_b - 3\Phi',\quad v_b' = -v_b - \frac{ck}{\mathcal{H}}\Psi + \tau' R(3\Theta_1 + v_b),$$
 and photons (temperature $\Theta_\ell$ and polarization $\Theta_{P\ell}$) and massless neutrinos ($\mathcal{N}_\ell$) are Boltzmann hierarchies truncated at $\ell_{\rm max}$,
 $$\Theta_\ell' = \frac{\ell ck}{(2\ell+1)\mathcal{H}}\Theta_{\ell-1} - \frac{(\ell+1)ck}{(2\ell+1)\mathcal{H}}\Theta_{\ell+1} + \tau'\left[\Theta_\ell - \frac{1}{10}\Pi\,\delta_{\ell,2}\right],\qquad \Pi = \Theta_2 + \Theta_{P0} + \Theta_{P2}.$$
-At early times, when $\tau' \gg ck/\mathcal{H}$, the photon&ndash;baryon fluid is tightly coupled and evolved with the tight-coupling approximation (the stiff equations are switched to the full hierarchy when the coupling weakens). Massive neutrinos use the momentum-resolved Ma&ndash;Bertschinger hierarchy and switch to the CLASS fluid approximation deep inside the horizon. The modes are solved in parallel over $k$ (OpenMP), and the source functions are stored on 2D splines in $(x,k)$.
+At early times, when $\tau' \gg ck/\mathcal{H}$, the photon&ndash;baryon fluid is tightly coupled and evolved with the tight-coupling approximation (the stiff equations are switched to the full hierarchy when the coupling weakens). Massive neutrinos use the momentum-resolved Ma&ndash;Bertschinger hierarchy and switch to the CLASS fluid approximation deep inside the horizon; their metric source terms are scaled so that the momentum quadrature of the density source is exact, which keeps the synchronous-gauge densities right at early times and on super-horizon scales. The modes are solved in parallel over $k$ (OpenMP), and the source functions are stored on 2D splines in $(x,k)$.
 </p>
 
 <header class="entry-header text-center">
@@ -129,9 +129,10 @@ The lensing potential spectrum $C_\ell^{\phi\phi}$ is computed from the Weyl pot
 <tr><td><tt>halofit_bird</tt></td><td>Halofit with the updated <a href="https://arxiv.org/abs/1109.4416" style="display: inline">Bird et al. (2012)</a> neutrino correction</td><td>Takahashi-compatible correction in the CLASS-style form; reduces to Halofit when $f_\nu=0$.</td></tr>
 <tr><td><tt>hmcode2016</tt></td><td><a href="https://arxiv.org/abs/1505.07833" style="display: inline">HMcode-2015</a> / CAMB <tt>mead2016</tt> update (<a href="https://arxiv.org/abs/1602.02154" style="display: inline">Mead et al. 2016</a>)</td><td>Includes massive neutrinos; shares the general halo-model building blocks.</td></tr>
 <tr><td><tt>hmcode2020</tt></td><td><a href="https://arxiv.org/abs/2009.01858" style="display: inline">Gravity-only HMcode-2020 (Mead et al. 2021)</a></td><td>Cold variances, neutrino correction, BAO damping and smoothed halo transition. Solver supports LCDM and smooth CPL backgrounds, with curvature.</td></tr>
-<tr><td><tt>react</tt></td><td>Native <a href="https://arxiv.org/abs/1812.05594" style="display: inline">ReACT</a> reaction on an HMcode-2020 matched pseudo spectrum</td><td>Native implementation; flat LCDM, $f(R)$ with $n=1$, smooth CPL, and normal-branch DGP with LCDM background. Reactions are restricted to $z\leq2.5$.</td></tr>
+<tr><td><tt>react</tt></td><td>Native <a href="https://arxiv.org/abs/1812.05594" style="display: inline">ReACT</a> reaction on an HMcode-2020 matched pseudo spectrum</td><td>Native implementation; flat LCDM, $f(R)$ with $n=1$, smooth CPL, normal-branch DGP with LCDM background, coupled quintessence and the Fading Dark Sector. Reactions are restricted to $z\leq2.5$.</td></tr>
+<tr><td><tt>emantis</tt></td><td><a href="https://arxiv.org/abs/2303.08899" style="display: inline">e-MANTIS f(R) boost</a> times matched GR power</td><td>Flat <tt>model = fr</tt>, <tt>fR_n = 1</tt>; <tt>emantis_gr</tt> selects EE2 (default), HMcode or Halofit. Nonzero |fR0|: 1e-7 to 1e-4. Trained redshifts through z=3; higher redshifts continue with the linear f(R)/GR ratio. See <a href="halomodel.php#EMantis" style="display: inline">ranges and conventions</a>.</td></tr>
 <tr><td><tt>axionhmcode</tt></td><td>Native mixed cold/axion halo model</td><td><tt>model = axion</tt>; axion/cold spectra enter separately. The Dome calibration is limited in mass, fraction and redshift; extrapolation must be assessed explicitly.</td></tr>
-<tr><td><tt>ee2</tt></td><td>EuclidEmulator2 nonlinear boost</td><td>Flat LCDM or w0wa within the emulator domain. Tabulated over $0\le z\le10$; linear above $z=10$.</td></tr>
+<tr><td><tt>ee2</tt></td><td><a href="halomodel.php#EuclidEmulator2" style="display: inline">EuclidEmulator2</a> nonlinear boost</td><td>Flat LCDM or w0wa within the emulator domain. Tabulated over $0\le z\le10$; linear above $z=10$.</td></tr>
 <tr><td><tt>jbd_boost</tt></td><td>Brans–Dicke boost from a matched GR nonlinear spectrum</td><td><tt>model = jbd</tt>; GR baseline selected by <tt>jbd_boost_gr</tt>, EuclidEmulator2 by default.</td></tr>
 </tbody>
 </table>
@@ -262,6 +263,7 @@ double Pk  = power.get_matter_power_spectrum(0.0, k);    // x = ln a, k in 1/m</
 </header>
 <hr/>
 
+<div class="table-responsive">
 <table class="table table-striped table-condensed">
 <thead><tr><th>Quantity</th><th>Agreement with CLASS (same physics, RECFAST)</th></tr></thead>
 <tbody>
@@ -276,6 +278,7 @@ double Pk  = power.get_matter_power_spectrum(0.0, k);    // x = ln a, k in 1/m</
 <tr><td>Tensor $BB$ (lensed total)</td><td>$0.1\%$ for $\ell = 50$&ndash;$300$</td></tr>
 </tbody>
 </table>
+</div>
 <p>
 The physics, numerics and validation of every module are described in <tt>Cosmology/EinsteinBoltzmannSolver/report/paper.pdf</tt>.
 </p>
@@ -288,3 +291,9 @@ The physics, numerics and validation of every module are described in <tt>Cosmol
 <p>
 The Brans&ndash;Dicke nonlinear option <tt>jbd_boost</tt> follows <a href="https://arxiv.org/abs/2403.03786" style="display: inline">Sletmoen &amp; Winther (2024)</a>, mapping to a matched GR nonlinear spectrum. Mixed ultralight-axion evolution uses <a href="https://github.com/dgrin1/axionCAMB" style="display: inline">axionCAMB</a> as a model/comparison reference, with AxionHMcode as its separate nonlinear prescription. The <a href="https://github.com/HAWinther/FML/blob/master/FML/Cosmology/EinsteinBoltzmannSolver/README.md" style="display: inline">solver overview</a> records option-specific domains and validation. Dark-sector model references are also listed on the <a href="nbodycode.php#References" style="display: inline">SimulationCode page</a>.
 </p>
+
+<p>
+Model references: $f(R)$, <a href="https://arxiv.org/abs/0705.1158" style="display: inline">Hu &amp; Sawicki (2007)</a>, with chameleon screening (<a href="https://arxiv.org/abs/astro-ph/0309300" style="display: inline">Khoury &amp; Weltman 2004</a>); DGP, <a href="https://arxiv.org/abs/hep-th/0005016" style="display: inline">Dvali, Gabadadze &amp; Porrati (2000)</a>, and the cosmology of its self-accelerating branch, <a href="https://arxiv.org/abs/hep-th/0010186" style="display: inline">Deffayet (2001)</a>; the symmetron, <a href="https://arxiv.org/abs/1001.4525" style="display: inline">Hinterbichler &amp; Khoury (2010)</a>; the dilaton, <a href="https://arxiv.org/abs/1206.3568" style="display: inline">Brax et al. (2012)</a>.
+</p>
+
+

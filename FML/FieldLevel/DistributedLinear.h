@@ -1,6 +1,6 @@
 #ifndef FML_FIELD_LEVEL_DISTRIBUTED_LINEAR_H
 #define FML_FIELD_LEVEL_DISTRIBUTED_LINEAR_H
-#include <FML/FieldLevel/Framework.h>
+#include <FML/FieldLevel/FrameworkCore.h>
 #include <type_traits>
 #include <FML/FFTWGrid/GridInterface.h>
 
@@ -29,7 +29,7 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         std::vector<Parameter> parameters_;
         std::vector<FieldLevelBAO::Mode> modes_;
         std::vector<double> response_;
-        Model::Layout layout_{};
+        FieldLayout layout_{};
         double volume_{};
         static double reduce(double x, bool maximum = false) {
 #ifdef USE_MPI
@@ -145,7 +145,7 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                                 Spectrum spectrum,
                                 FourierResponse response = {},
                                 std::vector<Parameter> priors = {},
-                                const FML::Domain & domain = FML::domain)
+                                const FML::Domain & domain = FML::default_particle_domain)
             : config_(config), domain_(domain), spectrum_(std::move(spectrum)) {
             int tasks = FML::NTasks;
 #ifdef USE_MPI
@@ -388,7 +388,22 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             }
             gs = from_modes(coeff, w); // Parameter derivatives are LOCAL; posterior reduces once.
         }
+        // Linear-response Fourier metric. This overload reads the noise from the last scalar
+        // (the historical LastParameter convention), unchanged.
         Field apply_field_metric(const Field & s, const std::vector<double> & p, Workspace & w, double exponent) const {
+            return field_metric(s, p, w, exponent, p.back());
+        }
+        // Same metric with the noise log-power the posterior actually uses (fixed or any scalar).
+        Field apply_field_metric(const Field & s, const std::vector<double> & p, Workspace & w, double exponent,
+                                 double log_noise_power) const {
+            require(std::isfinite(log_noise_power), "[DistributedField] Nonfinite metric noise");
+            controls({log_noise_power});
+            return field_metric(s, p, w, exponent, log_noise_power);
+        }
+
+      private:
+        Field field_metric(const Field & s, const std::vector<double> & p, Workspace & w, double exponent,
+                           double log_noise_power) const {
             validate_state(s, p);
             check(w);
             require(in_support(p), "[DistributedField] Metric parameters outside support");
@@ -398,7 +413,7 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             Modes correction(modes_.size());
             for (size_t i = 0; i < modes_.size(); ++i) {
                 const double precision = modes_[i].k < config_.likelihood_cutoff ?
-                                             1 + std::pow(factor(i, p), 2) * power[i].value / std::exp(p.back()) :
+                                             1 + std::pow(factor(i, p), 2) * power[i].value / std::exp(log_noise_power) :
                                              1;
                 correction[i] = Complex(w.grid.get_fourier_from_index(modes_[i].fourier_index)) *
                                 (std::pow(precision, exponent) - 1);
@@ -408,13 +423,15 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
                 result[q] += s[q];
             return result;
         }
-        Model::LinearConditional
+
+      public:
+        LinearConditional
         linear_conditional(const Modes & data, const std::vector<double> & p, Workspace & w) const {
             check(w);
             validate_modes(data);
             require(in_support(p), "[DistributedField] Invalid conditional parameters");
             const auto power = powers(p);
-            Model::LinearConditional result;
+            LinearConditional result;
             result.covariance.assign(data.size(), 1);
             Modes mean(data.size(), 0);
             for (size_t i = 0; i < data.size(); ++i)
@@ -432,11 +449,11 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
         }
         // Owning local fields; displacements in box units, velocities at Lagrangian q.
         // velocity_factor=a H f L for compatible H/length units. Invalidates the pullback cache.
-        Model::Reconstruction
+        Reconstruction
         reconstruct(const Field & s, const std::vector<double> & p, Workspace & w, double velocity_factor) const {
             require(std::isfinite(velocity_factor), "[DistributedField] Invalid velocity factor");
             controls({velocity_factor});
-            Model::Reconstruction result;
+            Reconstruction result;
             result.tracer = predict(s, p, w);
             w.valid = false;
             Modes dk(modes_.size());
@@ -479,33 +496,10 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
     };
     using DistributedLinearModel = DistributedLinearModelT<>;
     template <class Grid>
-    struct Execution<DistributedLinearModelT<Grid>> {
-        using DistributedLinearModelT = FRAMEWORK::DistributedLinearModelT<Grid>;
-        static void validate(const DistributedLinearModelT & m, const Field & s, const std::vector<double> & p) {
-            m.validate_state(s, p);
-        }
-        static void map_controls(const DistributedLinearModelT & m, bool vary, int iterations, double tolerance) {
-            m.controls({double(vary), double(iterations), tolerance});
-        }
-        static void hmc_controls(const DistributedLinearModelT & m, bool vary, const FML::MCMC::HMCOptions & o) {
-            m.controls({double(vary),
-                        double(o.warmup),
-                        double(o.samples),
-                        double(o.n_leapfrog),
-                        double(o.jitter),
-                        o.step_size,
-                        double(o.adapt_step_size),
-                        o.target_acceptance,
-                        double(o.adapt_mass),
-                        o.divergence_threshold,
-                        double(o.seed >> 32),
-                        double(o.seed & 0xffffffffu),
-                        double(o.verbose_every)});
-        }
-        static double sum(const DistributedLinearModelT & m, double x) { return m.sum(x); }
-        static double maximum(const DistributedLinearModelT & m, double x) { return m.maximum(x); }
+    struct Execution<DistributedLinearModelT<Grid>> : DETAIL::DistributedExecution<DistributedLinearModelT<Grid>> {
+        using Forward = DistributedLinearModelT<Grid>;
         template <class Likelihood>
-        static Likelihood likelihood(const DistributedLinearModelT & m, Modes data) {
+        static Likelihood likelihood(const Forward & m, Modes data) {
             if constexpr (std::is_same_v<Likelihood, GaussianFieldLikelihood>)
                 return {m.modes(),
                         m.configuration().likelihood_cutoff,
@@ -515,22 +509,19 @@ namespace FML::FIELDLEVEL::FRAMEWORK {
             else
                 return {m.modes(), m.configuration().likelihood_cutoff, m.volume(), std::move(data)};
         }
-        static FML::MCMC::HMCExecution hmc(const DistributedLinearModelT & m) {
-            return {[&m](double x) { return m.sum(x); },
-                    [&m](Field & x, std::uint64_t seed, std::uint64_t iteration) {
-                        // Distinct purpose from IC/mock draws; global cell + iteration, independent of rank count.
-                        for (size_t q = 0; q < x.size(); ++q) {
-                            FML::RANDOM::COUNTER_BASED::Stream rng(seed, m.layout().global_cell_id(q), 0x484d434du);
-                            // Incorporate all 64 iteration bits in the key/object mapping.
-                            FML::RANDOM::COUNTER_BASED::Stream step(rng.next64(), iteration, 0x53544550u);
-                            x[q] = step.normal();
-                        }
-                    },
-                    [&m](bool valid) { return m.maximum(valid ? 0 : 1) == 0; }};
+        static FML::MCMC::HMCExecution hmc(const Forward & m) {
+            return DETAIL::DistributedExecution<Forward>::counter_based_hmc(m);
         }
     };
+    template <class Grid>
+    struct NoiseAwareFieldMetric<DistributedLinearModelT<Grid>> : std::true_type {};
+    template <class Grid>
+    struct PosteriorFieldMetric<DistributedLinearModelT<Grid>, GaussianFieldLikelihood>
+        : DETAIL::ExplicitNoiseFieldMetric<DistributedLinearModelT<Grid>> {};
     template <class Grid>
     using DistributedLinearPosteriorT = BasicPosterior<DistributedLinearModelT<Grid>>;
     using DistributedLinearPosterior = DistributedLinearPosteriorT<FML::GRID::FFTWGrid<3>>;
 } // namespace FML::FIELDLEVEL::FRAMEWORK
+// Compatibility: this header historically provided the whole framework, including Model.
+#include <FML/FieldLevel/DistributedLPT.h>
 #endif

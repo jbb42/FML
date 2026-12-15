@@ -7,8 +7,11 @@
 
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 //======================================================================
@@ -25,11 +28,21 @@
 /// The second derivatives on the adaptive grid are AMRMultiGridSolver::get_hessian: the diagonal is the flux
 /// (conservative) Laplacian split by direction, the mixed ones are derivatives of the gradient field (on a uniform
 /// grid exactly the stencil of DGPSolverCosmology). The mixed terms are lagged within a Gauss-Seidel sweep.
+/// With set_cross_stencil("plaquette") the mixed terms of the nonlinear term are instead the plaquette differences of
+/// AMRMultiGridSolver::get_plaquette_squares (on a uniform grid exactly those of DGPSolverCosmology): the discrete
+/// nonlinear term is then a total derivative (zero sum over the box) on a uniform grid, which removes the constant
+/// large-scale P(k) suppression of the standard stencil (see DGPSolver.h). Across refinement boundaries the sum is only
+/// approximately zero (the coarse/fine faces are one-sided and lagged).
 ///
 ///   AMRDGPSolverCosmology<3> dgp(OmegaM, rcH0, beta, H0Box, verbose);
 ///   std::vector<double> phi;                          // per local leaf of the grid
 ///   dgp.solve(a, grid, delta, phi);                   // delta per local leaf of the grid
 ///   dgp.solve(a, grid, delta, phi, &force);           // also the fifth force D(phi) per leaf
+///
+/// For a code that keeps its own AMRMultiGridSolver (e.g. AMRCode) the equation is available as get_equation (the
+/// density as an external field of that solver, which needs set_gradient_field(true), with the plaquette stencil
+/// set_face_difference_field(true), and on a periodic grid set_subtract_mean_residual(true)); the returned potential
+/// is get_forcenorm() times its solution.
 ///
 //======================================================================
 template <int NDIM>
@@ -66,7 +79,13 @@ class AMRDGPSolverCosmology {
 
     /// Allow a negative discriminant (set to zero there) instead of stopping, see DGPSolverCosmology
     bool allow_negative_discriminant{false};
+    int truncation_level{-1};
     long long last_n_negative_discriminant{0};
+
+    /// The stencil of the mixed derivatives in the nonlinear term: standard (false) or plaquette (true); the default
+    /// can be changed with the environment variable FML_DGP_CROSS_STENCIL=plaquette (as for DGPSolverCosmology)
+    bool plaquette_cross{std::getenv("FML_DGP_CROSS_STENCIL") != nullptr and
+                         std::string(std::getenv("FML_DGP_CROSS_STENCIL")) == "plaquette"};
 
     /// A previous solution (the returned potential, per leaf of the same grid) to start from
     std::vector<double> previous_solution;
@@ -92,11 +111,60 @@ class AMRDGPSolverCosmology {
     void set_coarsest_level(int level) { coarsest_level = level; }
     void set_allow_negative_discriminant(bool allow) { allow_negative_discriminant = allow; }
     long long get_number_of_negative_discriminant_cells() const { return last_n_negative_discriminant; }
+    /// The stencil of the mixed derivatives in the nonlinear term: "standard" or "plaquette" (see DGPSolverCosmology)
+    void set_cross_stencil(const std::string & stencil) {
+        if (stencil != "standard" and stencil != "plaquette")
+            throw std::runtime_error("[AMRDGPSolverCosmology] Unknown cross stencil " + stencil +
+                                     " (options: standard, plaquette)");
+        plaquette_cross = stencil == "plaquette";
+    }
+    std::string get_cross_stencil() const { return plaquette_cross ? "plaquette" : "standard"; }
     int get_number_of_vcycles() const { return last_result.iterations; }
     SolveResult get_solve_result() const { return last_result; }
 
+    /// Level truncation (Barreira, Bose & Li 2015; AMRMultiGridSolver::set_truncation_level; default -1: off): solve
+    /// only up to this refinement level and interpolate the field to the finer leaves (their fifth force is the
+    /// gradient of the interpolated field). The discriminant is then checked on the truncated grid
+    void set_truncation_level(int level) { truncation_level = level; }
     /// Start the next solve from a previous solution (the returned potential on the same grid, same leaves)
     void set_previous_solution(const std::vector<double> & phi) { previous_solution = phi; }
+
+    /// The returned fifth-force potential is get_forcenorm() times the field the equation is solved for
+    static constexpr double get_forcenorm() { return forcenorm; }
+
+    /// The equation at a for an AMRMultiGridSolver with the density contrast as its external field id_delta (see the
+    /// class description for the settings that solver needs). A negative discriminant is set to zero; if n_negative is
+    /// given it is incremented in every such cell evaluation
+    Equation get_equation(double a, int id_delta, long long * n_negative = nullptr) const {
+        const double alpha = 3.0 * beta_DGP * (a * a * a * a) / (rcH0_DGP * rcH0_DGP);
+        const double source_factor = OmegaM * a * alpha / beta_DGP;
+        const bool plaquette = plaquette_cross;
+        return [=](const Solver & s, int level, IndexInt i) {
+            double dlap = 0.0;
+            const auto H = s.get_hessian(level, i, &dlap);
+            const double w = 1.0 / 3.0;
+            double laplacian = 0.0, cross = 0.0;
+            for (int p = 0; p < NDIM; p++) {
+                laplacian += H[p][p];
+                if (plaquette)
+                    cross += H[p][p] * H[p][p];
+                else
+                    for (int q = 0; q < NDIM; q++)
+                        cross += H[p][q] * H[p][q];
+            }
+            if (plaquette)
+                cross += s.get_plaquette_squares(level, i);
+            const double sigma = cross + source_factor * s.get_external_field(id_delta, level, i) - w * laplacian * laplacian;
+            double disc = 1.0 + 4.0 * (1.0 - w) * sigma / (alpha * alpha);
+            if (disc < 0.0) {
+                if (n_negative)
+                    (*n_negative)++;
+                disc = 0.0;
+            }
+            const double eq = laplacian - 0.5 * alpha * (std::sqrt(disc) - 1.0) / (1.0 - w);
+            return std::pair<double, double>{eq, dlap};
+        };
+    }
 
     /// Solve for the fifth-force potential phi (per local leaf of grid) given the overdensity delta (per local leaf).
     /// If force is given it gets the fifth force D(phi) (box units) in every leaf
@@ -128,6 +196,7 @@ AMRDGPSolverCosmology<NDIM>::solve(double a,
         std::cout << "# rcH0/c      : " << rcH0_DGP << "\n";
         std::cout << "# beta_DGP    : " << beta_DGP << "\n";
         std::cout << "# H0Box       : " << H0Box << "\n";
+        std::cout << "# Stencil     : " << get_cross_stencil() << "\n";
         std::cout << "# Convergence : residual < " << epsilon << (relative_criterion ? " * rms(source)" : "") << "\n";
         std::cout << "#=====================================================\n";
     }
@@ -136,9 +205,12 @@ AMRDGPSolverCosmology<NDIM>::solve(double a,
     for (int d = 0; d < NDIM; d++)
         periodic = periodic and grid.get_periodic()[d];
 
+    // A full hierarchy with level truncation (AMRMultiGridSolver::set_truncation_level)
     Solver sol(grid, coarsest_level, verbose);
+    sol.set_truncation_level(truncation_level);
     const int id_delta = sol.add_external_field(delta);
     sol.set_gradient_field(true);
+    sol.set_face_difference_field(plaquette_cross);
     // L(phi + c) = L(phi) on a periodic grid and the discretized non-linear term does not have zero mean
     sol.set_subtract_mean_residual(periodic);
     sol.set_ngs_sweeps(ngs_pre, ngs_post, ngs_first);
@@ -163,39 +235,16 @@ AMRDGPSolverCosmology<NDIM>::solve(double a,
     }
 
     // The equation (as in DGPSolverCosmology)
-    const double alpha = 3.0 * beta_DGP * (a * a * a * a) / (rcH0_DGP * rcH0_DGP);
-    const double source_factor = OmegaM * a * alpha / beta_DGP;
-    bool count_negative = false;
+    last_result = sol.solve(get_equation(a, id_delta));
+
+    // The solution is only real if the discriminant is non-negative everywhere on the grid (with level truncation: on
+    // the truncated grid, where the equation is solved; the finer leaves are interpolated)
+    const int lcheck = sol.get_truncation_vcycle_level();
+    sol.get_residual(lcheck); // updates the gradient field
     long long n_negative = 0;
-    Equation equation = [&](const Solver & s, int level, IndexInt i) {
-        double dlap = 0.0;
-        const auto H = s.get_hessian(level, i, &dlap);
-        const double w = 1.0 / 3.0;
-        double laplacian = 0.0, cross = 0.0;
-        for (int p = 0; p < NDIM; p++) {
-            laplacian += H[p][p];
-            for (int q = 0; q < NDIM; q++)
-                cross += H[p][q] * H[p][q];
-        }
-        const double sigma = cross + source_factor * s.get_external_field(id_delta, level, i) - w * laplacian * laplacian;
-        double disc = 1.0 + 4.0 * (1.0 - w) * sigma / (alpha * alpha);
-        if (disc < 0.0) {
-            if (count_negative)
-                n_negative++;
-            disc = 0.0;
-        }
-        const double eq = laplacian - 0.5 * alpha * (std::sqrt(disc) - 1.0) / (1.0 - w);
-        return std::pair<double, double>{eq, dlap};
-    };
-
-    last_result = sol.solve(equation);
-
-    // The solution is only real if the discriminant is non-negative everywhere on the grid
-    sol.get_residual(); // updates the gradient field
-    count_negative = true;
-    for (IndexInt i = 0; i < n; i++)
-        equation(sol, 0, i);
-    count_negative = false;
+    const auto counting = get_equation(a, id_delta, &n_negative);
+    for (IndexInt i = 0; i < sol.get_grid(lcheck).get_n_local(); i++)
+        counting(sol, lcheck, i);
     FML::SumOverTasks(&n_negative);
     last_n_negative_discriminant = n_negative;
     if (n_negative > 0 and not allow_negative_discriminant) {

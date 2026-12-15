@@ -11,13 +11,12 @@
 <a href="#Timing">2. Timing</a><br>
 <a href="#Units">3. Units</a><br>
 <a href="#Plot">4. Plotting</a><br>
-<a href="#Visualization">4b. Pictures without Python (Visualization)</a><br>
-<a href="#Math">5. Math</a><br>
-<a href="#Wrap">6. Making Python wrapper</a><br>
-<a href="#KDTree">7. KD-tree</a><br>
-<a href="#PGD">8. Potential gradient descent (PGD)</a><br>
+<a href="#Visualization">5. Pictures without Python (Visualization)</a><br>
+<a href="#Math">6. Math</a><br>
+<a href="#Wrap">7. Making Python wrapper</a><br>
+<a href="#KDTree">8. KD-tree</a><br>
 <a href="#Performance">9. Performance cases and counters</a><br>
-<a href="#Hilbert">Standalone Peano–Hilbert domain decomposition</a><br>
+<a href="#Hilbert">10. Standalone Peano–Hilbert domain decomposition</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -258,18 +257,12 @@ If you for some reason want to call the library (or any other C++ code) from Pyt
 <hr/>
 
 <p>
-<tt>KDTree/KDTree.h</tt> is a kd-tree for nearest-neighbour, $k$-nearest-neighbour and range searches in any dimension, optionally in a periodic box (minimum-image distances, each point returned once for any radius). The queries are const and can run in parallel; it is used by the <a href="statistics.php" style="display: inline">kNN and counts-in-cells</a> statistics, the density-split clustering and baryonification.
+The tree is Bentley's k-d tree (<a href="https://doi.org/10.1145/361002.361007" style="display: inline">Bentley 1975, Commun. ACM 18, 509</a>).
 </p>
 
-<header class="entry-header text-center">
-  <h1 class="entry-title" id="PGD">Potential gradient descent (PGD)</h1>
-</header>
-<hr/>
 
 <p>
-PGD (Dai, Feng &amp; Seljak 2018) sharpens the halos of a cheap PM/COLA simulation by moving the particles towards the minima of a filtered potential,
-$$\vec S = -\alpha\,{\rm norm}\,\nabla\hat O_l\hat O_s\nabla^{-2}\delta,\qquad \hat O_l = e^{-k_l^2/k^2},\quad \hat O_s = e^{-k^4/k_s^4},$$
-with the fitted $\alpha(a)$ (<tt>pgd_fitting_formula_alpha</tt>), see <tt>PGD/PotentialGradientDecent.h</tt>.
+<tt>KDTree/KDTree.h</tt> is a kd-tree for nearest-neighbour, $k$-nearest-neighbour and range searches in any dimension, optionally in a periodic box (minimum-image distances, each point returned once for any radius). The queries are const and can run in parallel; it is used by the <a href="statistics.php" style="display: inline">kNN and counts-in-cells</a> statistics, the density-split clustering and baryonification.
 </p>
 
 <header class="entry-header text-center">

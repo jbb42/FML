@@ -21,6 +21,7 @@ auto force = solver.get_solution_gradient();     // D phi per leaf
 
 The equation is written as `L(f) = 0`, returning `L` and `dL/df` in a cell, as for `MultiGridSolver`. Helpers:
 `get_field`, `get_laplacian`, `get_laplacian_components` (per axis), `get_hessian` (needs `set_gradient_field(true)`),
+`get_face_differences`, `get_plaquette_squares` (also needs `set_face_difference_field(true)`),
 `get_gradient`, `get_external_field`, `get_position`, `get_cell_size`, `get_cell`.
 Level 0 is the grid, higher levels are coarser. Settings: `set_epsilon`, `set_maxsteps`, `set_ngs_sweeps(pre, post,
 first)`, `set_coarsest_solve(reduction, max_sweeps)`, `set_convergence_criterion_residual` (absolute residual instead
@@ -53,11 +54,46 @@ non-negative neighbour weights and a positive field stays positive).
   periodic grid (a Poisson source must have zero volume-weighted mean). Without the gradient term the interface is
   first order (`set_coarse_fine_gradient(false)`).
 
+- **Memory.** The hierarchy (`AMRMultiGridHierarchy`: the truncated grids, the faces, the relaxed cells, the transfers
+  and the cached sets of unknowns of partial solves) depends only on the leaves and is most of the memory and of the
+  setup time. Solvers for several equations on the same leaves can share it and keep only their fields (`f`, the FAS
+  source, the external fields):
+  ```cpp
+  auto h = std::make_shared<const AMRMultiGridHierarchy<3>>(grid);
+  AMRMultiGridSolver<3> poisson(h), scalar(h);   // AMRMultiGridSolver<3>(grid) makes its own hierarchy
+  ```
+  Local indices are 32 bit (checked). A face is one byte (the relation and, across a coarser face, which half of the
+  coarse cell the cell is in) and one index (the neighbour, or for a finer face the position of its `2^(NDIM-1)`
+  neighbours in a separate list): 5 bytes instead of 20. The gradient of `f`, needed only in the cells next to a finer
+  face and only on the level being worked on, is kept in one buffer for all the levels (one array per level with
+  `set_gradient_field(true)`, for `get_hessian`). `memory_usage()` gives the bytes by part.
+- **Compact levels** (`AMRMultiGridHierarchy(grid, -1, true)`, used by AMRCode). On a level between the base level and
+  the finest (finest cells at `lmax - l`) only the cells at `lmax - l` are relaxed; the coarser cells are leaves that
+  are relaxed on a coarser level and have the same value on every level in between. Away from the refined regions
+  such a cell has the same equation as on the next level (its FAS source is copied, its residual not needed) and no
+  stencil reaches it, so a compact level stores only the cells with a full stencil (relaxed, residual or coarse
+  source needed, next to a finer cell), their face neighbours and the cells stored on the finer level. A cell that is
+  not on the finer level keeps its value in the restriction (it is set from the leaves of level 0 when level 0 is
+  given a new initial guess) and has source 0; the leaves of level 0 that level 1 does not store get the correction
+  from the first level that stores them. This removes the copy of the base grid on every level above it (in an
+  AMRCode run with levels 6-12 the solver goes from 1.0 to 0.54 kB per particle) with the same results to the last
+  bit. Grids: `AdaptiveMPIGrid::subset` (the kept cells with the ghost pattern restricted to them) and
+  `AdaptiveMPIGridTransfer::filtered`. The mean subtraction (`set_subtract_mean_residual`) and the gradient field
+  (`set_gradient_field`, `get_hessian`, DGP) use every cell of every level, so they need a full hierarchy (the
+  default; the solver checks).
 - **Second derivatives** (`get_hessian`). The diagonal is the flux Laplacian split by axis. The mixed derivatives
   are the symmetrized derivatives of the gradient field across the faces; on a uniform grid that is exactly the
   `(f[+,+] - f[+,-] - f[-,+] + f[-,-]) / 4h^2` stencil. The gradient field is computed (and its ghosts exchanged)
   before each sweep, so the mixed terms are lagged within a sweep (red-black ordering stays valid; the result does
   not depend on the number of tasks).
+- **Plaquette mixed derivatives** (`get_plaquette_squares`, with `set_face_difference_field(true)`). Each cell keeps
+  its one-sided face differences `E[2d+s] = (f_face - f) / dist` (as in the Laplacian, so `(E[2d] + E[2d+1]) / h`
+  is its component along d), lagged like the gradient field. The sum over a != b of `f_ab^2` is the mean of
+  `((E_b(y) - E_b(x)) / dist)^2` over the face neighbours y along a and the two faces along b, symmetrized in a and
+  b: on a uniform grid the four plaquettes `(f_x - f_{x+s e_a} - f_{x+t e_b} + f_{x+s e_a+t e_b}) / h^2` (centre, face
+  and edge cells). With the compact diagonal, `(D^2 f)^2 - sum_ab f_ab^2` then sums to zero over a uniform periodic
+  grid (a total derivative, as in the continuum); across refinement boundaries only approximately. Used by
+  `AMRDGPSolverCosmology::set_cross_stencil("plaquette")` (see DGPSolver.h and the book).
 
 ## DGP (AMRDGPSolver.h)
 
@@ -71,6 +107,7 @@ non-negative neighbour weights and a positive field stays positive).
 AMRDGPSolverCosmology<3> dgp(OmegaM, rcH0, beta, H0Box, verbose);
 dgp.set_epsilon(1e-6);
 dgp.set_relative_criterion(true);
+dgp.set_cross_stencil("plaquette");   // optional: no k^0 artefact of the standard mixed stencil (see DGPSolver.h)
 std::vector<double> phi;
 std::vector<std::array<double, 3>> force;   // optional: D(phi) per leaf
 dgp.solve(a, grid, delta, phi, &force);
@@ -171,17 +208,23 @@ give the equation and the update. Fiducial 4 + 4 sweeps.
 Tests (`examples/AMRDilatonExample.cpp`, `make amrdilaton`, `mpirun -np 4 ./amrdilaton [quick]`): the compensated
 spherical overdensity `delta = A exp(-r^2/2s^2)(3 - r^2/s^2)` (A = 6, s = 0.05) in a 100 Mpc/h box, A2 = 5e5,
 xi = 1e-3 (range 0.03 box), a = 1: the centre is screened (w = 0.28 for r = 3/2, 0.16 for r = 1). Reference: the radial
-equation with Newton on 20000 cells. Errors within 4s ("quick", levels to 7), r = 1:
+equation with Newton on 20000 cells. Errors within 4s (= 0.2), refined within 0.25, r = 1:
 
 | | leaves | w rms error | radial force rms error (of the peak) | V-cycles |
 |---|---|---|---|---|
 | uniform level 4 | 4096 | 5.1e-2 | 8.1e-2 | 2 |
-| uniform level 6 | 262144 | 1.8e-3 | 1.1e-2 | 5 |
-| AMR levels 4-6 (refined within 0.2) | 13224 | 1.9e-3 | 1.2e-2 | 7 |
-| AMR levels 5-7 | 103440 | 5.0e-4 | 3.6e-3 | 7 |
+| uniform level 7 | 2097152 | 4.5e-4 | 2.9e-3 | 6 |
+| AMR levels 4-7 | 142248 | 4.5e-4 | 2.9e-3 | 7 |
+| AMR levels 5-8 | 1119112 | 1.1e-4 | 7.3e-4 | 7 |
 
-Order 1.93 for `w`, 1.75 for the force (r = 3/2: 1.92, 1.73; the limiter changes the errors by < 5%, slightly
-smaller). Identical on 1, 2 and 4 tasks (12-digit checksums). On a uniform 32^3 grid with A2 = 5e6 at a = 0.5 (ln w
+Order 2.00 for `w`, 1.97 for the force (r = 3/2: the same); the AMR error equals that of the uniform grid at its
+finest level. The refined region must cover where the field varies: the compensated profile has an underdense ring
+with w ~ 1.04 at r = 0.2, which decays to 1 over the range (0.03 box). Refined only within 0.2 (as before Dec 10 2026)
+that transition lay on level 4-5 cells, as large as the range: the error there did not converge and leaked into the
+measured region across the interface (order 1.36 for w, 1.14 for the force with levels to 8, since the example was
+written; the "quick" run with levels to 7 gave 1.93). With single-level jumps, or a coarse side that resolves the
+range, the interface converges; the solver was not at fault. The limiter changes the errors by < 5%
+(`AMRDilatonSolverCosmology::set_coarse_fine_limiter`, default on). Identical on 1, 2 and 4 tasks (12-digit checksums). On a uniform 32^3 grid with A2 = 5e6 at a = 0.5 (ln w
 from -0.03 to 10.1) `PhiF` equals that of `DilatonSolverCosmology` to 5e-14 (relative, max over the grid).
 
 A first solve from w = 1 in a dense peak (1 + delta = 2e4) resolved at level 9 while another region goes to level 10
@@ -200,6 +243,80 @@ N-body steps, but then the multigrid stopped converging (C4 at z ~ 3 in 256 Mpc/
 the result depended on the number of tasks (the starting value of the cell differs slightly). The example checks the
 cell solve for the inputs of such a cell. A cell without a root in the bracket now keeps its value instead of going to
 the bound. The checksums of the other tests and test_multigrid are unchanged.
+
+## f(R) (AMRFofrSolver.h)
+
+`AMRFofrSolverCosmology<NDIM>` is the AMR version of `FofrSolverCosmology` (`FofrSolver.h`, Hu & Sawicki 2007): the
+same parameters (`OmegaM`, `n`, `|f_R0|`, `H0Box`), background R(a) (`set_background_ricci`), units and returned
+potential `PhiF = a^2 |f_R| / (2 (H0 Box)^2)`. The unknown is `w = |f_R| / |f_R_bar|(a)` (1 in the background, so the
+field carries over between time steps), with `D^2 w = K delta - Q (w^(-1/(n+1)) - 1)`, which is FofrSolverCosmology's
+equation divided by `PhiF_bar`: on a uniform grid the same discrete equation and solution (to 1e-11). The cell update is
+that of Bose, Li, Barreira et al. 2017 (arXiv:1611.09375): the equation in a cell is solved exactly for `u = sqrt(w)`, for
+`n = 1` the cubic `u^3 + c (Q + r - A) u - c Q = 0` with one positive root (`FofrSolverCosmology::positive_cubic_root`),
+otherwise a monotone equation (`solve_cell_general_n`); `w > 0` on every level. Limited coarse/fine ghosts (default on).
+
+```cpp
+#include <FML/MultigridSolver/AMRFofrSolver.h>
+AMRFofrSolverCosmology<3> fofr(OmegaM, /*n*/ 1.0, /*fR0*/ 1e-5, H0Box, verbose);
+fofr.set_epsilon(1e-6);
+fofr.set_relative_criterion(true);
+std::vector<double> phi;
+std::vector<std::array<double, 3>> force;
+fofr.solve(a, grid, delta, phi, &force);   // PhiF and D(PhiF) per leaf; fofr.get_field() is w
+fofr.set_screened_cutoff(1e-2);            // optional, see below
+```
+
+**Compton wavelength below the cell size.** With `|f_R0| = 1e-6` at `a = 0.3` (Compton wavelength 0.84 Mpc/h in a
+100 Mpc/h box) and a dense halo (`|f_R| / |f_R_bar|` down to 1e-6) the V-cycles stall (the residual flips between two
+values after a 10x reduction), on a refined grid and on a uniform one, and so does `FofrSolverCosmology` (not changed
+here). On grids with cells much larger than the Compton wavelength the equation is dominated by the mass term, the
+sweeps damp the error there anyway, and their coarse corrections cannot represent the deep wells. The V-cycles therefore
+stop at the coarsest grid with cells no larger than 2 Compton wavelengths (`set_coarsest_cell_over_compton`, default 2;
+it stalls at 3.7, converges at 1.85: 28 V-cycles, 0.53 per V-cycle), through the new
+`AMRMultiGridSolver::set_coarsest_solve_level(refinement level)`: the V-cycle treats that level as the coarsest and
+relaxes all its cells there (on a level above the coarsest of the hierarchy only the finest cells are relaxed in a
+V-cycle, so stopping there without that leaves the coarser leaves unrelaxed). It needs no new hierarchy, so solvers that
+share one (AMRCode) can use it. A multiplicative coarse correction (`f *= P(f_c / Rf)`) was tried and did not help.
+
+**Screened cutoff** (`set_screened_cutoff(w_threshold)`, default off): Barreira, Bose & Li 2015 (arXiv:1511.08200)
+proposed, for chameleons, to iterate a fine cell only where the fifth force is not small. Here the leaves above the base
+level with `w` below the threshold in the field to start from (the previous solution) keep that value as Dirichlet
+values (`AMRMultiGridSolver::solve(eq, unknown)`, a partial solve with any set of unknown leaves:
+`AMRMultiGridHierarchy::make_active_set`); a full solve follows if it does not converge. Deep inside a screened halo `w`
+and its gradient are tiny. From the solution at a slightly earlier `a`: F6 at `a = 0.3` (cutoff 1e-3 to 1e-1: the 136
+leaves with `w < 1e-3` fixed) 11 V-cycles and 0.57 s against 26 and 1.65 s, fifth force unchanged to 2e-8 of its peak;
+F5 at `a = 1` (`w >= 0.01`, little is screened) no gain, rms change 6e-4 (cutoff 0.1) / 7e-5 (0.01) of the peak force.
+
+Tests (`examples/AMRFofrExample.cpp`, `./amrfofr [Nref]`, 5-15 s on 2 cores): `n = 1` and `n = 2` on a uniform 32^3 grid
+equal `FofrSolverCosmology` (1e-11); a compensated halo in a 100 Mpc/h box (F5, `a = 1`, screened core `w = 0.0098`)
+against a uniform 128^3 FofrSolverCosmology solve: fifth-force error 7.3% (levels 3-5), 0.74% (4-6), 30% for the uniform
+level 4; the deep F6 cases converge (`n = 1`: 28 V-cycles, `w` min 1.3e-6; `n = 2`: 3 V-cycles); the screened cutoff
+as above. The same on 1, 2 and 4 tasks.
+
+## Level truncation (set_truncation_level)
+
+Barreira, Bose & Li 2015 (arXiv:1511.08200) skip the iterations of a Vainshtein solver on the finest AMR levels and
+interpolate the field there from the converged coarser level, since in the dense (refined) regions the fifth force is
+screened and a small correction. `AMRMultiGridSolver::set_truncation_level(T)` (default -1: off;
+`AMRDGPSolverCosmology::set_truncation_level`, `AMRFofrSolverCosmology::set_truncation_level`, AMRCode
+`scalar_truncation_level`): the equation is solved on the multigrid level whose finest cells are at refinement level
+`T` (the leaves truncated at `T`, the external fields their volume averages), the V-cycles starting there with no FAS
+source, and the finer levels get the solution by linear interpolation (the coarse value plus its gradient times the
+offset, level by level, as a coarse-grid correction prolonged into a zero field). The fifth force of the finer leaves is
+the gradient of the interpolated field. A partial solve whose unknowns are all finer than `T` does nothing when the field
+is that of the last truncated solve (the interpolation does not change); otherwise, and for `solve(eq, unknown)`, a
+truncated full solve. Needs a full hierarchy (`compact = false`; checked).
+
+Tests (`examples/AMRDGPExample.cpp`, the compensated profile, levels 3-7): truncated at the finest level the result is
+identical; truncated at `T` the field on the leaves at levels <= `T` equals a full solve on `grid.truncated(T)` with
+the volume-averaged density to 1e-16 (3e-11 at the base level); the force error against the exact solution and the
+time (one task): full 0.39% / 0.47 s, `T` = 6: 0.65% / 0.19 s, 5: 6.9% / 0.095 s, 4: 26% / 0.07 s (the profile is only
+partly screened, 0.47 of the linear force at s/2). AMRCode nDGP (r_c H0 = 1, 64^3 in 128 Mpc/h, levels 6-9, 2 tasks):
+the DGP solves take 52.6 s on a full hierarchy without truncation (P(k) identical to the compact run, 38.6 s), 31.0 s
+with `T` = 7 and 17.6 s with `T` = 6 (the base level), with P_DGP changed by 0.17% / 0.52% (`T` = 7) and 0.7% / 1.7%
+(`T` = 6) for k < 1 / k < 5 h/Mpc at z = 0 (<= 0.18% at z = 1), as in the paper (< 1% for k < 5). `T` = 8 is slower
+(59 s): a sub-step solve with unknowns at levels <= `T` becomes a truncated full solve; a truncated partial solve and
+truncation on compact hierarchies are left for later.
 
 ## Tests (examples/AMRPoissonExample.cpp)
 

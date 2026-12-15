@@ -34,8 +34,6 @@ class GravityModelCubicGalileon final : public GravityModelScreened<NDIM> {
     const QuasiStaticGravity_CubicGalileon & galileon() const {
         return static_cast<const QuasiStaticGravity_CubicGalileon &>(this->qs());
     }
-    double GeffOverG_highk(double a) const override { return this->GeffOverG(a, 0); }
-    double short_range_comoving_range(double /*a*/) const override { return 0.; }
     void init() override {
         this->quasi_static = std::make_shared<const QuasiStaticGravity_CubicGalileon>(this->cosmo->background());
         GravityModelScreened<NDIM>::init();
@@ -69,6 +67,7 @@ class GravityModelCubicGalileon final : public GravityModelScreened<NDIM> {
         mgsolver.set_ngs_steps(this->multigrid_nsweeps, this->multigrid_nsweeps, this->multigrid_nsweeps_first_step);
         mgsolver.set_epsilon(this->multigrid_solver_residual_convergence);
         mgsolver.set_relative_criterion(this->multigrid_relative_criterion);
+        mgsolver.set_cross_stencil(this->multigrid_dgp_cross_stencil);
         if (this->multigrid_previous_a > 0.0)
             mgsolver.set_previous_solution(this->multigrid_previous_solution);
         // In deep voids the equation has no real solution (1 + e < 0 for delta < -(1 - 2 eps - Omega_phi)^2 /

@@ -10,12 +10,16 @@
 <a href="#Collapse">1. Spherical collapse (FML::COSMOLOGY::SPHERICALCOLLAPSE)</a><br>
 <a href="#Halomodel">2. Halo model and HMcode library</a><br>
 <a href="#Nonlinear">3. Nonlinear power in the Einstein&ndash;Boltzmann Solver</a><br>
-<a href="#Axion">4. Standalone AxionHMcode</a><br>
-<a href="#HOD">5. HOD mock galaxies (FML::HOD)</a><br>
-<a href="#Baryons">6. Baryonification (FML::BARYONIFICATION)</a><br>
-<a href="#References">Method references and scope</a><br>
-<a href="#AssemblyBias">Decorated HOD and marginal satellite occupations</a><br>
-<a href="#Reaction">Native screened collapse and halo-model reactions</a><br>
+<a href="#Reaction">4. Native screened collapse and halo-model reactions</a><br>
+<a href="#Axion">5. Standalone AxionHMcode</a><br>
+<a href="#HOD">6. HOD mock galaxies (FML::HOD)</a><br>
+<a href="#AssemblyBias">7. Decorated HOD and marginal satellite occupations</a><br>
+<a href="#Baryons">8. Baryonification (FML::BARYONIFICATION)</a><br>
+<a href="#EMantis">9. e-MANTIS emulators</a><br>
+<a href="#Bacco">10. baccoemu emulators: matter, baryons and galaxy bias</a><br>
+<a href="#EuclidEmulator2">11. The EuclidEmulator2 (FML::EMULATOR)</a><br>
+<a href="#NeuralNetwork">12. Trainable neural-network emulators (FML::EMULATOR::NEURALNETWORK)</a><br>
+<a href="#References">13. Method references and scope</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -66,9 +70,10 @@ The same ratio is used in the solver's existing Limber lensing calculation. Meth
 <tr><td><tt>halofit_bird</tt></td><td>Halofit + <a href="https://arxiv.org/abs/1109.4416" style="display: inline">Bird et al. (2012)</a> neutrino terms</td><td>Takahashi-compatible Bird correction, in the CLASS-style form; linear neutrino effects remain in the supplied spectrum.</td></tr>
 <tr><td><tt>hmcode2016</tt></td><td><a href="https://arxiv.org/abs/1505.07833" style="display: inline">HMcode-2015</a> with the neutrino update of <a href="https://arxiv.org/abs/1602.02154" style="display: inline">Mead et al. (2016)</a></td><td>As CAMB <tt>mead2016</tt>; includes massive-neutrino treatment. The library prescription is built on the general halo model.</td></tr>
 <tr><td><tt>hmcode2020</tt></td><td><a href="https://arxiv.org/abs/2009.01858" style="display: inline">HMcode-2020 (Mead et al. 2021)</a></td><td>Gravity-only prescription with cold-matter variances, neutrino corrections, BAO damping, halo bloating and the smoothed one/two-halo transition. Solver accepts LCDM and smooth w0wa backgrounds, including curvature; other models are rejected.</td></tr>
-<tr><td><tt>react</tt></td><td>Matched pseudo spectrum times <a href="https://arxiv.org/abs/1812.05594" style="display: inline">ReACT reaction</a></td><td>Native halo-model reaction. Solver support: flat LCDM, Hu&ndash;Sawicki $f(R)$ with $n=1$, CPL $w_0w_a$, and normal-branch DGP on a LCDM background; massive neutrinos are supported. Reactions stop at $z=2.5$ by default.</td></tr>
+<tr><td><tt>react</tt></td><td>Matched pseudo spectrum times <a href="https://arxiv.org/abs/1812.05594" style="display: inline">ReACT reaction</a></td><td>Native halo-model reaction. Solver support: flat LCDM, Hu&ndash;Sawicki $f(R)$ with $n=1$, CPL $w_0w_a$, normal-branch DGP on a LCDM background, coupled quintessence and the Fading Dark Sector; massive neutrinos are supported. Reactions stop at $z=2.5$ by default.</td></tr>
+<tr><td><tt>emantis</tt></td><td><a href="https://arxiv.org/abs/2303.08899" style="display: inline">e-MANTIS f(R) boost</a> times matched GR power</td><td>Flat <tt>model = fr</tt>, <tt>fR_n = 1</tt>; <tt>emantis_gr</tt> selects EE2 (default), HMcode or Halofit. Nonzero |fR0|: 1e-7 to 1e-4. Trained redshifts through z=3; higher redshifts continue with the linear f(R)/GR ratio. See <a href="halomodel.php#EMantis" style="display: inline">ranges and conventions</a>.</td></tr>
 <tr><td><tt>axionhmcode</tt></td><td>Native mixed cold/axion halo model</td><td><tt>model = axion</tt>; axion/cold spectra enter separately. The Dome calibration is limited in mass, fraction and redshift; extrapolation must be assessed explicitly.</td></tr>
-<tr><td><tt>ee2</tt></td><td>EuclidEmulator2 nonlinear boost</td><td>Flat LCDM or w0wa within the emulator domain. Tabulated over $0\le z\le10$; linear above $z=10$.</td></tr>
+<tr><td><tt>ee2</tt></td><td><a href="#EuclidEmulator2" style="display: inline">EuclidEmulator2</a> nonlinear boost</td><td>Flat LCDM or w0wa within the emulator domain. Tabulated over $0\le z\le10$; linear above $z=10$.</td></tr>
 <tr><td><tt>jbd_boost</tt></td><td>Brans–Dicke boost from a matched GR nonlinear spectrum</td><td><tt>model = jbd</tt>; GR baseline selected by <tt>jbd_boost_gr</tt>, EuclidEmulator2 by default.</td></tr>
 </tbody>
 </table>
@@ -83,10 +88,13 @@ ReACT uses $P_{\rm NL,target}(k,z)=R(k,z)P_{\rm NL,pseudo}(k,z)$, where the pseu
 <hr/>
 
 <p>
-<tt>ScreenedSphericalCollapse.h</tt> solves collapse with a model-dependent fifth force; <tt>HaloModelReaction.h</tt> combines target and matched-pseudo halo terms. <tt>PerturbationTheory/MGOneLoop.h</tt> supplies time-dependent modified-gravity kernels for the one-loop matching scale. These form the native <tt>nonlinear = react</tt> solver path; no external ReACT runtime backend is required.
+<tt>ScreenedSphericalCollapse.h</tt> solves collapse with a model-dependent fifth force; <tt>HaloModelReaction.h</tt> combines target and matched-pseudo halo terms. <a href="perturbationtheory.php#MGOneLoop" style="display: inline"><tt>PerturbationTheory/MGOneLoop.h</tt></a> supplies time-dependent modified-gravity kernels for the one-loop matching scale. These form the native <tt>nonlinear = react</tt> solver path; no external ReACT runtime backend is required.
 </p>
 <p>
 The reaction multiplies a matched HMcode-2020 pseudo spectrum. Comparisons with a pinned ACTio-ReACTio build cover selected GR, CPL, $f(R)$ and nDGP cases, with documented environment and third-order-kernel conventions. In particular, the upstream and corrected $f(R)$ third-order kernels are distinct choices; reference-code agreement alone is not a new accuracy calibration. Above the configured reaction redshift range, the solver uses the matched baseline with $R=1$.
+</p>
+<p>
+<b>Coupled dark matter.</b> For coupled quintessence and the <a href="https://arxiv.org/abs/2611.17422" style="display: inline">Fading Dark Sector</a> the CDM particles have a field-dependent mass $m\propto e^{-\beta\phi}$ and feel an unscreened fifth force. With the CDM and baryons as one fluid (as in SimulationCode) the real collapses and the one-loop kernels use $G_{\rm eff}/G=1+2\beta^2f_c^2$ and an extra friction $f_c(-\beta\,d\phi/d\ln a)$, $f_c=\rho_c/\rho_{cb}$, in the target background. The real halos take $\sigma(M)$ and the growth from the target itself (the growth is scale independent), and their concentrations are lower when the late growth is larger. Checks: $c=c'=0$ equals LCDM HMcode-2020 to $10^{-4}$; the collapse model's linear growth equals the Boltzmann solver's to $2\times10^{-3}$; at the FDS best fit the reaction differs from 1 by less than 0.5% for $k\leq1\,h/$Mpc, and against LCDM with the same $A_s$ and matter-radiation equality the extra nonlinear boost at $k=1\,h$/Mpc is 1-2.5% for $z=0$-2. A pair of $64^3$ FDS and LCDM simulations already follows it to about 0.3% (<a href="nbodycode.php" style="display: inline">SimulationCode</a>, <tt>scripts/fds_vs_lcdm_simulations.py</tt>).
 </p><p>See <a href="https://github.com/HAWinther/FML/blob/master/FML/HaloModel/README.md" style="display: inline">the collapse/reaction API and reference comparisons</a> and <a href="https://github.com/HAWinther/FML/blob/master/FML/Cosmology/Spectra/NONLINEAR.md" style="display: inline">nonlinear method scope</a>.</p>
 
 <header class="entry-header text-center">
@@ -99,7 +107,7 @@ The reaction multiplies a matched HMcode-2020 pseudo spectrum. Comparisons with 
 </p>
 $$P_{\rm total}=(1-f)^2P_{\rm cold}+2f(1-f)P_{\rm cold,axion}+f^2P_{\rm axion},\qquad f=\frac{\Omega_{\rm axion}}{\Omega_b+\Omega_{\rm cdm}+\Omega_{\rm axion}}.$$
 <p>
-Its ingredients include the axion Jeans cutoff, a soliton-plus-NFW axion profile, clustered and unclustered axion fractions, and cold/axion cross power. The <tt>Basic</tt> and calibrated <tt>Dome2024</tt> variants are available. This is a standalone library with its own example and tests; it is not currently an Einstein&ndash;Boltzmann Solver nonlinear option. It requires supplied linear spectra (for example from axionCAMB), GSL, a flat late-time LCDM expansion, and has no massive-neutrino or baryonic-feedback model. The FML axion-like EDE background is different physics and does not supply the required axion transfer spectra. The Dome calibration bounds and extrapolation policy are documented in the <a href="https://github.com/HAWinther/FML/blob/master/FML/AxionHMcode/README.md">module README</a>.
+Its ingredients include the axion Jeans cutoff, a soliton-plus-NFW axion profile, clustered and unclustered axion fractions, and cold/axion cross power. The <tt>Basic</tt> and calibrated <tt>Dome2024</tt> variants are available. The standalone library has its own example and tests and is also exposed by the Einstein&ndash;Boltzmann solver as <tt>nonlinear = axionhmcode</tt> for <tt>model = axion</tt>. It requires supplied linear spectra (for example from axionCAMB), GSL, a flat late-time LCDM expansion, and has no massive-neutrino or baryonic-feedback model. The FML axion-like EDE background is different physics and does not supply the required axion transfer spectra. The Dome calibration bounds and extrapolation policy are documented in the <a href="https://github.com/HAWinther/FML/blob/master/FML/AxionHMcode/README.md">module README</a>.
 </p>
 <figure class="science-figure">
   <img src="images/axionhmcode-components.svg" alt="AxionHMcode flow from supplied cold and axion linear spectra to nonlinear cold, cross, axion, and weighted total power, with a schematic soliton-to-NFW profile">
@@ -207,11 +215,103 @@ correction.apply(particles.data(), particles.size());</pre>
 The N-body code (<a href="nbodycode.php" style="display: inline">SimulationCode</a>) can apply baryonification to its outputs.
 </p>
 
+<header class="entry-header text-center"><h1 class="entry-title" id="EMantis">e-MANTIS emulators</h1></header>
+<p><tt>Emulator/EMantis/EMantis.h</tt> ports the prediction code and trained Gaussian processes of
+<a href="https://gitlab.obspm.fr/e-mantis/e-mantis">e-MANTIS 1.4.0</a>.
+Cite <a href="https://arxiv.org/abs/2303.08899">Saez-Casares, Rasera &amp; Li</a> for the f(R) power boost,
+<a href="https://arxiv.org/abs/2410.05226">the halo-mass-function paper</a> for f(R)/wCDM HMFs,
+and <a href="https://doi.org/10.5281/zenodo.7738362">the software</a> (also for the wCDM power boost, which has no dedicated paper in this release).
+The API also exposes the sigma8 emulator and generic exported GP predictions. Training is not ported.</p>
+<p>The solver computes P_NL,fR = P_NL,GR B_fR using a second GR solve with the same initial conditions.
+The f(R) boost covers scale factors 0.25 to 1 and k up to 9.7 h/Mpc (held above; extrapolated toward unity below 0.029 h/Mpc).
+Out-of-range cosmologies throw unless <tt>emantis_extrapolate_cosmo</tt> is enabled to clamp them.
+The API's <tt>logfR0</tt> is <em>minus</em> log10|fR0|. SimulationCode uses an EE2 GR baseline for its nonlinear comparison column,
+clamps cosmological inputs and returns linear theory above z=3; the solver instead continues the boost with linear evolution.
+<a href="https://github.com/HAWinther/FML/blob/master/FML/Emulator/EMantis/README.md">The module notes</a>
+record all parameter ranges and Python comparison tests. Agreement with Python at roughly 1e-10 measures the port, not physical emulator accuracy.</p>
+<p>Cite <a href="https://doi.org/10.1093/mnras/stad3343">Saez-Casares, Rasera &amp; Li, MNRAS 527, 7242 (2024)</a> and
+<a href="https://doi.org/10.1051/0004-6361/202450193">Saez-Casares, Rasera, Richardson &amp; Corasaniti, A&amp;A 691, A323 (2024)</a>.
+e-MANTIS is distributed under the GPL (version 3 or later), and so is the port, like FML itself: <tt>Emulator/EMantis</tt> keeps the
+licence text (<tt>COPYING</tt>) and the notices of the original
+(<a href="https://github.com/HAWinther/FML/blob/master/FML/Emulator/EMantis/README.md#licence">licence notes</a>).</p>
+
+<header class="entry-header text-center"><h1 class="entry-title" id="Bacco">baccoemu emulators: matter, baryons and galaxy bias</h1></header>
+<p><tt>Emulator/Bacco/Bacco.h</tt> ports the prediction part of <a href="https://bitbucket.org/rangulo/baccoemu">baccoemu 2.3.0</a>
+(Angulo, Zennaro, Aric&ograve;, Pellejero Ib&aacute;&ntilde;ez, Burger; MIT licence): neural-network emulators trained on the BACCO
+simulations, with massive neutrinos and $w_0$&ndash;$w_a$ dark energy.</p>
+<ul>
+<li><tt>MatterPowerSpectrum</tt>: $\sigma_8$, $\sigma_{12}$ and $A_s$, the linear $P(k)$ of the cold or total matter
+(<a href="https://arxiv.org/abs/2104.14568">Aric&ograve; et al. 2021</a>), the no-wiggle and BAO-smeared spectra, the nonlinear boost and
+$P_{\rm NL}$ (<a href="https://arxiv.org/abs/2004.06245">Angulo et al. 2021</a>, or the wider ranges of
+<a href="https://arxiv.org/abs/2303.05537">Aric&ograve; et al. 2023</a>), and the baryonic suppression of $P(k)$
+(<a href="https://arxiv.org/abs/2011.15018">Aric&ograve; et al. 2021</a> or <a href="https://arxiv.org/abs/2506.18974">Burger et al. 2025</a>).</li>
+<li><tt>MatterBispectrum</tt>: the baryonic suppression of the matter bispectrum (<a href="https://arxiv.org/abs/2506.18974">Burger et al. 2025</a>).</li>
+<li><tt>LbiasExpansion</tt>: the 15 spectra of the second order Lagrangian bias expansion and the galaxy auto and cross spectra in real space,
+$k\le0.75\,h$/Mpc (<a href="https://arxiv.org/abs/2101.12187">Zennaro et al.</a>).</li>
+<li><tt>LbiasExpansionRSD</tt>: the same in redshift space (multipoles 0, 2, 4), the galaxy multipoles and $P(k,\mu)$ with fingers of god and
+noise, $k\le0.64\,h$/Mpc (<a href="https://arxiv.org/abs/2207.06437">Pellejero Ib&aacute;&ntilde;ez et al. 2023</a>; LPT from an emulator of
+<a href="https://arxiv.org/abs/2012.04636">velocileptors</a>), and the bias coevolution relations (<a href="https://arxiv.org/abs/2110.05408">Zennaro et al. 2022</a>).</li>
+</ul>
+<div style="text-align: center"><div style="max-width:800px;display:inline-block;text-align:left;width:100%"><pre class="prettyprint">#include &lt;FML/Emulator/Bacco/Bacco.h&gt;
+using namespace FML::EMULATOR::BACCO;
+Parameters p;
+p.Omega_cold = 0.31; p.Omega_b = 0.049; p.sigma8_cold = 0.81;   // or p.Omega_m, p.A_s
+p.h = 0.67; p.n_s = 0.965; p.M_nu = 0.06;
+MatterPowerSpectrum emu;                                    // options: nonlinear_model, baryonic_model, ...
+auto pnl = emu.nonlinear_pk(p, a, k, /*cold=*/false);       // total matter, (Mpc/h)^3
+LbiasExpansionRSD lbz;
+LbiasExpansionRSD::RSDParameters rsd; rsd.f_sat = 0.1; rsd.lambda_FoG = 2.5;
+auto multipoles = lbz.galaxy_pk({b1, b2, bs2, blaplacian}, rsd, p, a, k);</pre></div></div>
+<p>The trained networks are not distributed with FML: run <tt>Emulator/Bacco/get_data.sh</tt> once (it downloads them from bacco.dipc.org,
+checks pinned SHA-256 sums and converts them with numpy and h5py; <tt>--matter</tt> fetches only the ~10 MB of matter emulators). Without
+them the constructors throw an error that says how to get them. The predictions agree with the Python package to ~1e-15 (with the
+networks evaluated in double precision in both) in 251 test cases;
+<a href="https://github.com/HAWinther/FML/blob/master/FML/Emulator/Bacco/README.md">the module notes</a> list the parameter ranges.</p>
+
+<header class="entry-header text-center">
+  <h1 class="entry-title" id="EuclidEmulator2">The EuclidEmulator2</h1>
+</header>
+<hr/>
+
+<p>
+<tt>FML/Emulator</tt> contains the minimal code to evaluate the EuclidEmulator2 (Knabenhans et al. 2021, GPL), which predicts the non-linear boost $B(k,z) = P_{\rm NL}/P_{\rm L}$ for $w_0w_a$CDM cosmologies with massive neutrinos to about 1% for $k\le 10\,h$/Mpc from a principal-component and polynomial-chaos expansion trained on N-body simulations.
+</p>
+
+<header class="entry-header text-center">
+  <h1 class="entry-title" id="NeuralNetwork">Trainable neural-network emulators</h1>
+</header>
+<hr/>
+
+<p>
+<tt>Emulator/NeuralNetwork</tt> provides a native header-only multilayer perceptron for training and evaluation, with optional OpenMP batch evaluation. It supports several activations, MSE/L1/Huber losses, standardized inputs and outputs, Adam with L2 weight decay, gradient clipping, validation-loss scheduling, early stopping and stochastic weight averaging. The model exposes input Jacobians and saves to a portable text format. Accuracy depends on the training domain and held-out data.
+</p><div style="text-align: center"><div style="max-width:800px;display:inline-block;text-align:left;width:100%"><pre class="prettyprint">#include &lt;FML/Emulator/NeuralNetwork/NeuralNetwork.h&gt;
+using namespace FML::EMULATOR::NEURALNETWORK;
+TrainingOptions opt;
+opt.hidden_layers = {64, 64};
+opt.activation = Activation::gelu;
+TrainingHistory history;
+auto net = train(X_train, Y_train, X_val, Y_val, opt, &amp;history);
+auto prediction = net(x);
+auto jacobian = net.jacobian(x);
+net.save(&quot;emulator.txt&quot;);
+auto restored = NeuralNetwork::load(&quot;emulator.txt&quot;);</pre></div></div>
+<p>Networks trained with the PyTorch Lightning emulator of <a href="https://github.com/renmau/Sesame_pipeline" style="display: inline">Sesame</a> (<a href="https://arxiv.org/abs/2309.13295" style="display: inline">Mauland, Winther &amp; Ruan 2024</a>), a pipeline for power-spectrum emulators of beyond-$\Lambda$CDM models, can be exported with <tt>export_lightning_emulator.py</tt> and loaded in C++; export needs PyTorch, evaluation does not. See <a href="https://github.com/HAWinther/FML/blob/master/FML/Emulator/NeuralNetwork/README.md" style="display: inline">the training and export guide</a>. The <a href="random.php#LatinHypercube" style="display: inline">Latin hypercube sampler</a> supplies training designs. This trainable module is separate from the fixed EuclidEmulator2 cosmology emulator.</p>
+
 <header class="entry-header text-center">
   <h1 class="entry-title" id="References">Method references and scope</h1>
 </header>
 <hr/>
 
 <p>
-Decorated HOD assembly bias follows <a href="https://arxiv.org/abs/1512.03050" style="display: inline">Hearin et al. (2016)</a> and the Halotools Heaviside prescription. <tt>HOD/AssemblyBias.h</tt> decorates the central probability and the <em>marginal</em> satellite mean at fixed mass; callers supply calibrated conditional percentiles. Population-weighted first moments are preserved, rather than each realized galaxy count. See the <a href="https://github.com/HAWinther/FML/blob/master/FML/HOD/README.md" style="display: inline">HOD conventions and comparison scope</a>. Native halo-model reactions follow <a href="https://arxiv.org/abs/1812.05594" style="display: inline">Cataneo et al. (2019)</a> and <a href="https://arxiv.org/abs/2005.12184" style="display: inline">Bose et al. (2020)</a>; <a href="https://github.com/nebblu/ACTio-ReACTio" style="display: inline">ACTio-ReACTio</a> supplies comparison fixtures.
+Decorated HOD assembly bias follows <a href="https://arxiv.org/abs/1512.03050" style="display: inline">Hearin et al. (2016)</a> and the Halotools Heaviside prescription. <tt>HOD/AssemblyBias.h</tt> decorates the central probability and the <em>marginal</em> satellite mean at fixed mass; callers supply calibrated conditional percentiles. Population-weighted first moments are preserved, rather than each realized galaxy count. See the <a href="https://github.com/HAWinther/FML/blob/master/FML/HOD/README.md" style="display: inline">HOD conventions and comparison scope</a>. Native halo-model reactions also cite <a href="https://arxiv.org/abs/2105.12114">the massive-neutrino extension</a> and <a href="https://arxiv.org/abs/2210.01094">ReACT v2</a>. Native halo-model reactions follow <a href="https://arxiv.org/abs/1812.05594" style="display: inline">Cataneo et al. (2019)</a> and <a href="https://arxiv.org/abs/2005.12184" style="display: inline">Bose et al. (2020)</a>; <a href="https://github.com/nebblu/ACTio-ReACTio" style="display: inline">ACTio-ReACTio</a> supplies comparison fixtures.
 </p>
+
+<p>
+The native neural-network emulator (<tt>Emulator/NeuralNetwork</tt>) follows the <a href="https://github.com/renmau/Sesame_pipeline/blob/main/Pipeline/neural_network_emulator/Emulator.py" style="display: inline">Sesame pipeline training recipe</a> (<a href="https://arxiv.org/abs/2309.13295" style="display: inline">Mauland, Winther &amp; Ruan 2024</a>), using <a href="https://arxiv.org/abs/1412.6980" style="display: inline">Kingma &amp; Ba, Adam</a>, <a href="https://arxiv.org/abs/1803.05407" style="display: inline">Izmailov et al., stochastic weight averaging</a>, and <a href="https://proceedings.mlr.press/v9/glorot10a.html" style="display: inline">Glorot &amp; Bengio (2010) initialization</a>. The C++ implementation is independent; PyTorch supplies comparison fixtures and exportable checkpoints. Input/output standardization and initialization differ from Sesame defaults, as documented in the <a href="https://github.com/HAWinther/FML/blob/master/FML/Emulator/NeuralNetwork/README.md" style="display: inline">module README</a>.
+</p>
+
+<p>
+The default halo profile is <a href="https://arxiv.org/abs/astro-ph/9611107" style="display: inline">Navarro, Frenk &amp; White (1997)</a>.
+</p>
+
+

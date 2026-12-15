@@ -29,7 +29,9 @@ by HMcode-2020 of the matched GR pseudo cosmology (LCDM background, the target's
 reaction is computed natively (no external code): the screened spherical collapse
 (`SphericalCollapse/ScreenedSphericalCollapse.h`), the real and pseudo halo models (`HaloModel/HaloModelReaction.h`)
 and the modified-gravity one-loop P for k* (`PerturbationTheory/MGOneLoop.h`). It supports flat `lcdm`, `fr` with
-n=1, `w0wa` and normal-branch `dgp` with `dgp_lcdm_background=1`, including massive neutrinos. The reaction is
+n=1, `w0wa`, normal-branch `dgp` with `dgp_lcdm_background=1`, and `coupled_quintessence` / `fading_dark_sector`
+(the CDM's unscreened fifth force G(1 + 2 beta^2 f_c^2) and drag f_c (-beta dphi/dx) in the collapses and one-loop
+kernels, sigma(M) and delta_c from the target's own linear growth), including massive neutrinos. The reaction is
 tabulated at `react_n_z` redshifts up to `react_z_max` (default 2.5, at most 10; validated against ReACT for
 z <= 2) and `react_n_k` k from 1e-5 to 100 h/Mpc, with `react_mass_loop` collapses per redshift; above
 `react_z_max` the solver uses the matched pseudo with R=1 (and says so). The native reaction agrees with the
@@ -54,6 +56,18 @@ from `jbd_boost_gr` (`ee2` as the paper, or `hmcode2020`, `hmcode2016`, `halofit
 `bd.py` (hi_class + EuclidEmulator2; ω = 100, ω_m = 0.15, ω_b = 0.02, h = 0.7, A_s = 2e-9, n_s = 1): h_GR to 1e-7,
 A_s,GR to 2e-4 and the boost to 2e-4 at z = 0–3 for 0.009 ≤ k ≤ 9 h/Mpc (`tests/test_brans_dicke`; FML's emulator
 agrees with `ee2.exe` to 1e-5). For ω → ∞ it is `ee2` for ΛCDM.
+
+`nonlinear = emantis` (with `model = fr`, `fR_n = 1`) uses the e-MANTIS emulator (Sáez-Casares, Rasera & Li 2024,
+arXiv:2303.08899; `FML/Emulator/EMantis`, GPL-3.0-or-later): P_fR(k) = P_GR(k) · B(k), with P_GR the nonlinear P(k) of the GR (ΛCDM)
+universe with the same parameters, i.e. the same initial conditions (`emantis_gr`: `ee2` by default, or `hmcode2020`,
+`hmcode2016`, `halofit`, `halofit_bird`; a second perturbation solve), and B = P_fR/P_GR from the emulator for
+Ω_b, Ω_m (with the massive neutrinos), h, n_s, A_s (at the pivot 0.05/Mpc; e-MANTIS converts it to σ₈ of ΛCDM) and
+log10|fR0|. Its range: 1e-7 ≤ |fR0| ≤ 1e-4 (an error outside; fR0 = 0 gives GR), Ω_b ∈ [0.037, 0.062], Ω_m ∈
+[0.155, 0.465], h ∈ [0.55, 0.85], n_s ∈ [0.72, 1.2], σ₈ ∈ [0.6083, 1.014] (an error outside, or clamped to the range with
+`emantis_extrapolate_cosmo = true`), z ≤ 3 and k ≤ 9.7 h/Mpc (held above; below 0.029 h/Mpc its extrapolation, → 1).
+Above z = 3 B follows linear theory from z = 3: B(z) = B(3) L(z)/L(3) with L = P_fR,lin/P_GR,lin (continuous, → 1 at
+early times). B is tabulated at `emantis_n_z` scale factors in [0.25, 1] (to ~3e-4 of the emulator,
+`tests/test_emantis_boost`).
 
 `nonlinear = axionhmcode` (with `model = axion`) uses the mixed cold/ultralight-axion halo model of
 [AxionHMcode](../../AxionHMcode/README.md) (Vogt et al. 2022; the Dome et al. 2024 calibration, or the basic model with

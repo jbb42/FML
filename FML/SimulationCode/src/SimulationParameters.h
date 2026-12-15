@@ -1,11 +1,15 @@
 #ifndef SIMULATIONPARAMETERS_HEADER
 #define SIMULATIONPARAMETERS_HEADER
+// The number of space dimensions (set by the SimulationCode Makefile; 3 when the header is used elsewhere, e.g. by
+// the library tests that include ParameterSchema.h)
+#ifndef NDIM_SPACE
+#define NDIM_SPACE 3
+#endif
 #include <FML/NBody/TimeStepTypes.h>
 
 #include "BaryonificationParameters.h"
 #include "ParameterDefaults.h"
 #include "ParameterFields.h"
-#include "ShortRangeSettings.h"
 #include <FML/Analysis/Images.h>
 #include <FML/Global/Global.h>
 #include <FML/Interpolation/ParticleGridInterpolation.h>
@@ -243,10 +247,10 @@ namespace SIMCODE {
     };
 
     struct ForceSettings {
-        ShortRangeSettings short_range;
         int nmesh;                             // The gridsize to bin particles to and compute PM forces
-        std::string density_assignment_method; // Density assignment (NGP,CIC,TSC,PCS,PQS)
+        std::string density_assignment_method; // Density assignment (CIC,TSC,PCS,PQS; not NGP)
         bool linear_massive_neutrinos;         // Include the effects of massive neutrinos using linear theory
+        bool supereasy_massive_neutrinos;      // Massive neutrinos from the SuperEasy linear response (2011.12504)
         bool neutrino_energy_density;          // Source the Poisson equation with the neutrino energy density
         bool nbody_gauge;                      // Add the linear N-body gauge source (radiation, neutrinos, GR)
         std::string nbody_gauge_filename;      // The table T_extra(k,z) (from scripts/make_nbody_gauge_transfer.py)
@@ -263,17 +267,22 @@ namespace SIMCODE {
         double early_until_redshift;                 // Use the early force for steps with z > this
         int early_interlacing_order;                 // early_method = interlaced: number of shifted grids
         std::string early_density_assignment_method; // early_method = interlaced: assignment kernel
+        // The lattice-calibrated Green's function (FML/NBody/LatticeGreensFunction.h)
+        bool lattice_greens;                  // Multiply the Green's function by the lattice-calibrated factor
+        double lattice_greens_until_redshift; // ... for steps with z > this
+        double lattice_greens_taper_kmin;     // Taper the factor from this (units of the particle k_Ny); < 0: fiducial
+        double lattice_greens_cap;            // Clip the factor to [1/cap, cap]
 
         /// The parameters (see ParameterFields.h)
         template <class F>
         void fields(F && f) {
-            short_range.fields(f);
             f.required("force_nmesh", nmesh, 0, "Grid size used to compute the PM forces", check::positive());
             f.optional("force_density_assignment_method",
                        density_assignment_method,
                        "CIC",
-                       "Density assignment method",
-                       choices::assignment_methods);
+                       "Density assignment method (not NGP: its force only changes when a particle crosses a cell "
+                       "boundary, so near the initial lattice it is zero or jumps by order one, see EVOLUTION.md)",
+                       choices::force_assignment_methods);
             f.optional("force_greens_function_kernel",
                        greens_function_kernel,
                        "fiducial",
@@ -305,15 +314,50 @@ namespace SIMCODE {
                               "Force interlacing: compute the force for this many copies of the particles shifted "
                               "by a fraction of a cell relative to the grid and average (at the particles). 1: off, "
                               "2: shift (1/2,1/2,1/2), 4: the half-cell face diagonals, 8: all half-cell corners, "
-                              "64: quarter cells. Cancels the leading aliasing of the density assignment and the force "
-                              "interpolation at the cost of this many force calculations");
+                              "16, 32: the half-cell corners refined along the diagonal, n^3 (27, 64, ...): a sub-lattice "
+                              "of n points per cell side, any other order below 64 (3, 5, 6, 7, 9, ...): a rank-1 lattice "
+                              "j g / M (7 and 9 cancel about as much as 16, 13 more). Cancels the leading aliasing of the density assignment and "
+                              "the force interpolation (the images at k + 2 k_Ny n with only one nonzero n_i, n_i = 1) at "
+                              "the cost of this many force calculations. 2 and 4 also cancel some of the others but "
+                              "leave n = (2,0,0) (so does 8; the rank-1 lattices cancel it); 16 and 64 leave (4,0,0), 27 leaves (3,0,0) (see "
+                              "generate_interlacing_shifts)");
             f.always_optional("force_deconvolve_window",
                               deconvolve_window,
                               false,
                               "Divide the force by W(k)^2 where W is the window function of "
                               "force_density_assignment_method (corrects for the smoothing of the assignment and the "
-                              "interpolation). Unstable unless the aliasing is suppressed (force_interlacing_order "
+                              "interpolation; by W(k) if one of them is a NUFFT: force_density_method = nufft or "
+                              "sheet_nufft, or force_interpolation_method = nufft; not at all if both are). Unstable unless the aliasing is suppressed (force_interlacing_order "
                               "> 1, see EVOLUTION.md)");
+            f.always_optional(
+                "force_lattice_greens_function",
+                lattice_greens,
+                false,
+                "Multiply the Green's function by the lattice-calibrated factor (1 - E)/(T - E), with T(k) the linear "
+                "response of the PM force for particles on the initial lattice, computed in closed form from the "
+                "assignment, kernels, grid factor, lattice offset, interlacing and deconvolution. The linear force is "
+                "then exact up to the particle Nyquist frequency while the particles are close to the lattice. Needs "
+                "force_nmesh = an integer times particle_Npart_1D, assignment density and interpolation, IC on a "
+                "lattice and no CIC copy of the lattice on the grid nodes (use ic_lattice_offset). See "
+                "EVOLUTION.md");
+            f.if_true("force_lattice_greens_function", [&]() {
+                f.always_optional("force_lattice_greens_until_redshift",
+                                  lattice_greens_until_redshift,
+                                  -1.0,
+                                  "Use the lattice-calibrated Green's function for steps with z > this (-1: always)");
+                f.always_optional("force_lattice_greens_taper_kmin",
+                                  lattice_greens_taper_kmin,
+                                  -1.0,
+                                  "The factor is applied fully below this wavenumber of the particle mode (units of "
+                                  "the particle Nyquist frequency) and tapered to 1 at the particle Nyquist "
+                                  "frequency. -1: fiducial (1, no taper, if force_nmesh = particle_Npart_1D, "
+                                  "otherwise 0.7: on a finer grid the untapered factor is unstable over many steps)");
+                f.always_optional("force_lattice_greens_cap",
+                                  lattice_greens_cap,
+                                  -1.0,
+                                  "Clip the factor to [1/cap, cap]. -1: fiducial (no clipping if force_nmesh = "
+                                  "particle_Npart_1D, otherwise 3)");
+            });
             f.always_optional("force_early_method",
                               early_method,
                               "none",
@@ -340,8 +384,8 @@ namespace SIMCODE {
                 f.always_optional("force_early_density_assignment_method",
                                   early_density_assignment_method,
                                   "TSC",
-                                  "Assignment kernel at early times",
-                                  choices::assignment_methods);
+                                  "Assignment kernel at early times (not NGP)",
+                                  choices::force_assignment_methods);
             });
             f.always_optional("force_interpolation_method",
                               interpolation_method,
@@ -383,6 +427,14 @@ namespace SIMCODE {
                        false,
                        "Include massive neutrinos in the density field using linear theory (requires "
                        "ic_type_of_input = camb, class, internal or tables)");
+            f.always_optional("force_supereasy_massive_neutrinos",
+                              supereasy_massive_neutrinos,
+                              false,
+                              "Include massive neutrinos with the SuperEasy linear response (Chen, Upadhye & Wong "
+                              "2021, arXiv:2011.12504, eq. 3.20): delta_m(k) = R(k, a) delta_cb(k) in the Poisson "
+                              "equation and the same response in the growth factors. Needs no transfer functions "
+                              "(any ic_type_of_input). Instead of force_linear_massive_neutrinos (only one of the "
+                              "neutrino options can be on)");
             f.always_optional(
                 "force_neutrino_energy_density",
                 neutrino_energy_density,
@@ -423,8 +475,10 @@ namespace SIMCODE {
         std::string lattice_offset;          // Offset of the particle lattice from the force grid nodes
         int random_seed;                     // The random seed
         RandomFieldBackend random_field_backend;
+        int ngenic_nsample{0}; // N-GenIC/2LPTic Nsample: keep only modes with all |k_i| <= Nsample/2 (0 = all)
         RandomGeneratorType random_generator; // The generator: GSL or MT19937
         int LPT_order;                        // The LPT order to use to make IC (1,2,3)
+        bool LPT_dealiasing{false};           // Dealiased 2LPT/3LPT sources (padding)
 
         // Input file (power-spectrum / transfer functions)
         ICInputType type_of_input;  // powerspectrum, transferfunction, camb, class, internal or tables
@@ -512,6 +566,14 @@ namespace SIMCODE {
                      "independent mode counters",
                      {{"ngenic", RandomFieldBackend::NGenIC}, {"philox", RandomFieldBackend::Philox}});
             f.required("ic_nmesh", nmesh, 0, "The grid size used to generate the IC", check::positive());
+            f.always_optional("ic_ngenic_nsample",
+                              ngenic_nsample,
+                              0,
+                              "Nsample of N-GenIC / 2LPTic: keep only the modes with |k_i| <= Nsample/2 in every "
+                              "direction (a cube in k-space, as their SphereMode = 0). With ic_nmesh = their Nmesh, "
+                              "ic_random_field_backend = ngenic, ic_random_generator = GSL and the same seed this "
+                              "gives their initial conditions when Nmesh > Nsample. 0: keep all modes",
+                              check::non_negative());
             f.always_optional(
                 "ic_lattice_offset",
                 lattice_offset,
@@ -519,8 +581,9 @@ namespace SIMCODE {
                 "Offset of the initial particle lattice from the nodes of the force grid. fiducial: half a "
                 "force grid cell if force_nmesh > particle_Npart_1D, otherwise none. With particles "
                 "exactly on the nodes of a finer grid, CIC responds to the size of the displacement and gives large "
-                "spurious forces (see the force grid section of EVOLUTION.md)",
-                {"fiducial", "none", "half_force_cell"});
+                "spurious forces (see the force grid section of EVOLUTION.md). quarter_force_cell: a quarter of a "
+                "force cell (with force_interlacing_order = 2 no copy of the lattice is then on the nodes)",
+                {"fiducial", "none", "half_force_cell", "quarter_force_cell"});
             f.choice(Need::Required,
                      "ic_type_of_input",
                      type_of_input,
@@ -617,6 +680,12 @@ namespace SIMCODE {
                       {"read_particles", ICRandomFieldType::ReadParticles},
                       {"read_phases", ICRandomFieldType::ReadPhases}});
             f.optional("ic_LPT_order", LPT_order, 2, "The LPT order used to make the IC");
+            f.optional("ic_LPT_dealiasing",
+                       LPT_dealiasing,
+                       false,
+                       "Dealias the nonlinear 2LPT and 3LPT sources: compute them on a 3N/2 (2LPT) or 2N (3LPT) mesh so "
+                       "that the products of the modes do not alias onto the grid (LPT/Dealiasing.h). Costs (3/2)^3 or "
+                       "8 times the memory of an IC grid while the IC are made");
             f.optional("ic_sigma8_normalization",
                        sigma8_normalization,
                        false,
@@ -678,6 +747,16 @@ namespace SIMCODE {
                    });
         }
     };
+
+    /// The offset of the initial particle lattice from the force grid nodes in units of the force cell
+    /// (ic_lattice_offset; fiducial: half a cell if the force grid is finer than the particle grid)
+    inline double lattice_offset_in_force_cells(const ICSettings & ic, int force_nmesh, int Npart_1D) {
+        if (ic.lattice_offset == "half_force_cell" or (ic.lattice_offset == "fiducial" and force_nmesh > Npart_1D))
+            return 0.5;
+        if (ic.lattice_offset == "quarter_force_cell")
+            return 0.25;
+        return 0.0;
+    }
 
     struct ParticleSettings {
         int Npart_1D;                     // Number of particles per dimension (total is N^NDIM)
@@ -771,6 +850,7 @@ namespace SIMCODE {
         double cola_nLPT;           // nLPT. For method = Tassev
         ScaleFactorSpacing spacing; // linear, logarithmic, powerlaw, growthfactor
         double spacing_power;       // For spacing = powerlaw
+        bool scaledependent_kick{false}; // FastPM: kick factor per k for a scale-dependent growth (experimental)
 
         /// The parameters (see ParameterFields.h)
         template <class F>
@@ -812,6 +892,16 @@ namespace SIMCODE {
                    [&]() {
                        f.optional("timestep_spacing_power", spacing_power, 1.0, "The steps are uniform in a^power");
                    });
+            f.when(is_one_of("timestep_method", {"FastPM"}), "timestep_method = FastPM", [&]() {
+                f.always_optional("timestep_scaledependent_kick",
+                                  scaledependent_kick,
+                                  false,
+                                  "Experimental: multiply the force of each kick by a factor per k such that the "
+                                  "linear growing mode of a scale-dependent growth D(k, a) (G_eff(k, a), massive "
+                                  "neutrinos) is followed exactly for any step size (Zel'dovich-consistent at every "
+                                  "k; the drift is unchanged and the velocities between the kicks are effective "
+                                  "ones). Nothing changes without scale-dependent growth (see ScaleDependentKick.h)");
+            });
         }
     };
 
@@ -1564,24 +1654,6 @@ namespace SIMCODE {
 #endif
             }
 
-            if (force.short_range.enabled) {
-                force.short_range.validate(simulation.boxsize);
-                if (simulation.enforce_LPT_trajectories || particle.baryons || particle.neutrinos || force.nbody_gauge)
-                    fail("force_short_range requires ordinary evolution and one cold particle species, without "
-                         "enforced LPT or "
-                         "N-body gauge sources");
-                if (timestep.method != TimestepMethod::Quinn &&
-                    !(simulation.use_cola && simulation.cola_LPT_order >= 1 &&
-                      timestep.method == TimestepMethod::Tassev))
-                    fail("force_short_range requires Quinn, or Tassev with COLA (common kick/drift timesteps)");
-                if (force.greens_function_kernel != "continuous" || force.gradient_kernel != "continuous")
-                    fail("force_short_range requires explicit continuous Green and gradient kernels");
-                if (force.density_method != "assignment" || force.interpolation_method != "assignment" ||
-                    force.early_method != "none")
-                    fail("force_short_range initially requires assignment density/interpolation and "
-                         "force_early_method=none");
-            }
-
             // COLA
             if (simulation.use_cola and simulation.cola_LPT_order > ic.LPT_order)
                 fail("The highest COLA LPT order is ic_LPT_order (i.e. simulation_cola_LPT_order must be <= "
@@ -1644,30 +1716,103 @@ namespace SIMCODE {
                          "hybridbias_kcut_over_nyquist * particle_Npart_1D <= min(ic_nmesh, particle_Npart_1D)");
             }
             if (force.interlacing_order > 1) {
-                if (force.density_method != "assignment" or force.interpolation_method != "assignment")
-                    fail("force_interlacing_order > 1 needs force_density_method = assignment and "
+                // Sheet interpolation assigns its tracers with force_density_assignment_method, so interlacing
+                // removes their aliasing as for the particles (the tracers follow the shifted particles)
+                if ((force.density_method != "assignment" and force.density_method != "sheet") or
+                    force.interpolation_method != "assignment")
+                    fail("force_interlacing_order > 1 needs force_density_method = assignment or sheet and "
                          "force_interpolation_method = assignment (the NUFFT has no aliasing to remove)");
+            }
+            // The orders that have shifts: 1 to 63, and above that powers of 2 and cubes
+            auto check_interlacing_order = [&](int order, const std::string & name) {
                 try {
-                    FML::INTERPOLATION::generate_interlacing_shifts<3>(force.interlacing_order, 1.0);
+                    FML::INTERPOLATION::generate_interlacing_shifts<NDIM_SPACE>(order, 1.0);
                 } catch (std::exception & e) {
-                    fail("force_interlacing_order = " + std::to_string(force.interlacing_order) +
-                         " is not supported (use 1, 2, 4, 8, 16, 27, 32, 64, ...)");
+                    fail(name + " = " + std::to_string(order) +
+                         " is not supported (use 1 to 63, or above that a power of 2 or a cube)");
                 }
+            };
+            check_interlacing_order(force.interlacing_order, "force_interlacing_order");
+            if (force.early_method == "interlaced")
+                check_interlacing_order(force.early_interlacing_order, "force_early_interlacing_order");
+            if (force.lattice_greens) {
+                const int Np = particle.Npart_1D;
+                if (force.lattice_greens_cap >= 0.0 and force.lattice_greens_cap < 1.0)
+                    fail("force_lattice_greens_cap must be >= 1 (or -1: fiducial)");
+                if (force.lattice_greens_taper_kmin == 0.0 or force.lattice_greens_taper_kmin > 1.0)
+                    fail("force_lattice_greens_taper_kmin must be in (0, 1] (or -1: fiducial)");
+                if (NDIM_SPACE != 3)
+                    fail("force_lattice_greens_function is only implemented in 3D");
+                if (force.nmesh % Np != 0 or Np % 2 != 0)
+                    fail("force_lattice_greens_function needs force_nmesh = an integer times particle_Npart_1D "
+                         "(even)");
+                if (force.density_method != "assignment" or force.interpolation_method != "assignment" or
+                    force.early_method == "nufft")
+                    fail("force_lattice_greens_function needs force_density_method = assignment, "
+                         "force_interpolation_method = assignment and force_early_method != nufft (the response "
+                         "of the other methods is not derived)");
+                if (ic.reads_particles())
+                    fail("force_lattice_greens_function needs the IC on a lattice (not read from a file)");
+                if (particle.baryons and particle.baryon_lattice != "same")
+                    fail("force_lattice_greens_function needs one lattice: particle_baryon_lattice = same");
+                if (particle.neutrinos and particle.neutrino_Npart_1D != 0 and particle.neutrino_Npart_1D != Np)
+                    fail("force_lattice_greens_function needs the neutrino particles on the same lattice "
+                         "(particle_neutrino_Npart_1D = 0)");
+                // CIC responds to the size of the displacement for a particle on a node: not linear, the factor
+                // runs away. CIC is a product of 1D kernels with a kink at the node, so no copy of the lattice
+                // (offset + interlacing shift) may have any coordinate on a node
+                const double offset = lattice_offset_in_force_cells(ic, force.nmesh, Np);
+                auto check_cic = [&](const std::string & method, int order, const std::string & what) {
+                    if (method != "CIC")
+                        return;
+                    for (auto & sh : FML::INTERPOLATION::generate_interlacing_shifts<3>(order, 1.0)) {
+                        bool on_a_node = false;
+                        for (auto v : sh) {
+                            const double x = offset + v;
+                            on_a_node = on_a_node or std::abs(x - std::round(x)) < 1e-12;
+                        }
+                        if (on_a_node)
+                            fail("force_lattice_greens_function with CIC" + what +
+                                 ": a copy of the lattice has a coordinate on the grid nodes, where CIC is not "
+                                 "linear. Offset the lattice (ic_lattice_offset = half_force_cell without "
+                                 "interlacing, quarter_force_cell with force_interlacing_order = 2, 4 or 8) or use "
+                                 "TSC or higher");
+                    }
+                };
+                check_cic(force.density_assignment_method, force.interlacing_order, "");
+                if (force.early_method == "interlaced")
+                    check_cic(force.early_density_assignment_method,
+                              force.early_interlacing_order,
+                              " (force_early_density_assignment_method)");
             }
             if (ic.input_filename.empty() and ic.type_of_input != ICInputType::InternalTransfer and
                 not ic.reads_particles())
                 fail("ic_input_filename is needed for ic_type_of_input = " + ic.type_of_input_name());
             // N-body gauge: the IC must be the N-body gauge transfer functions at the initial redshift (internal: the
             // solver gives them; camb: the tables of scripts/make_nbody_gauge_transfer.py)
+            // Only one way of including the massive neutrinos
+            if (force.supereasy_massive_neutrinos) {
+                if (force.linear_massive_neutrinos)
+                    fail("force_supereasy_massive_neutrinos and force_linear_massive_neutrinos cannot both be true "
+                         "(only one of the massive neutrino options can be on)");
+                if (particle.neutrinos)
+                    fail("force_supereasy_massive_neutrinos and particle_neutrinos cannot both be true (only one of "
+                         "the massive neutrino options can be on)");
+                if (force.nbody_gauge)
+                    fail("force_supereasy_massive_neutrinos and force_nbody_gauge cannot both be true (the N-body "
+                         "gauge source already includes the massive neutrinos)");
+            }
             if (force.nbody_gauge) {
                 if (ic.type_of_input != ICInputType::CambFiles and not ic.from_internal_solver())
                     fail("force_nbody_gauge = true needs ic_type_of_input = internal or tables (the N-body gauge "
                          "from the Einstein-Boltzmann solver) or camb (the N-body gauge transfer functions made by "
                          "scripts/make_nbody_gauge_transfer.py)");
-                if (ic.type_of_input == ICInputType::CambFiles and
-                    std::fabs(ic.input_redshift - ic.initial_redshift) > 1e-6)
+                // Back-scaling uses the Newtonian growth factor, and the source then adds the growth from radiation
+                // and GR on top (+137% at k = 1e-3 h/Mpc from z = 1000 in a test)
+                if (std::fabs(ic.input_redshift - ic.initial_redshift) > 1e-6)
                     fail("force_nbody_gauge = true needs ic_input_redshift = ic_initial_redshift (scaling the "
-                         "transfer functions with the growth factor would not be in the N-body gauge)");
+                         "transfer functions with the growth factor would not be in the N-body gauge, and the source "
+                         "would add the growth from radiation and GR twice)");
                 if (force.linear_massive_neutrinos) {
                     force.linear_massive_neutrinos = false;
                     if (FML::ThisTask == 0)
@@ -1739,6 +1884,10 @@ namespace SIMCODE {
                 fail("timestep_cola_nLPT cannot be 0 with timestep_method = Tassev");
             if (timestep.spacing == ScaleFactorSpacing::Powerlaw and timestep.spacing_power == 0.0)
                 fail("timestep_spacing_power cannot be 0 (use logarithmic spacing)");
+            if (timestep.scaledependent_kick and (simulation.use_cola or particle.baryons or particle.neutrinos or
+                                                  force.nbody_gauge))
+                fail("timestep_scaledependent_kick (experimental) is only for one set of particles (no baryons or "
+                     "neutrinos as particles) without COLA or the N-body gauge");
 
             // The mass-encoded relative mode: CDM and baryons start from the same lattice (the masses compensate)
             if (particle.baryons and particle.baryon_relative_mode != "displacement" and
@@ -1751,10 +1900,9 @@ namespace SIMCODE {
                 if (req.satisfied(*this))
                     continue;
                 if (particle.baryons and req.baryons)
-                    fail("particle_baryons = true needs " + req.requirement + " (not implemented for two species yet)");
+                    fail("particle_baryons = true needs " + req.requirement + " (see SPECIES.md)");
                 if (particle.neutrinos and req.neutrinos)
-                    fail("particle_neutrinos = true needs " + req.requirement +
-                         " (not implemented for neutrino particles yet)");
+                    fail("particle_neutrinos = true needs " + req.requirement + " (see SPECIES.md)");
             }
         }
     };
@@ -1762,8 +1910,17 @@ namespace SIMCODE {
     inline std::vector<SpeciesRequirement> species_requirements() {
         using P = const SimulationParameters &;
         return {
-            {"`timestep_method = Quinn`", false, true, [](P p) { return p.timestep.method == TimestepMethod::Quinn; }},
-            {"`simulation_use_cola = false`", false, true, [](P p) { return not p.simulation.use_cola; }},
+            {"`timestep_method = Quinn` (the relativistic factors of each neutrino are applied on the plain kick and "
+             "drift; FastPM, Tassev and BullFrog take their factors from the growth of a cold fluid, which the "
+             "free-streaming neutrinos do not follow)",
+             false,
+             true,
+             [](P p) { return p.timestep.method == TimestepMethod::Quinn; }},
+            {"`simulation_use_cola = false` (the LPT frame of the CDM+baryons does not describe the neutrinos: their "
+             "thermal motion is not small relative to it)",
+             false,
+             true,
+             [](P p) { return not p.simulation.use_cola; }},
             {"`timestep_method` other than `Tassev` with COLA (the modified Tassev operators get the baryon-CDM "
              "relative "
              "velocity wrong: +30% in P_b-c with 20 linear steps)",
@@ -1794,16 +1951,10 @@ namespace SIMCODE {
              false,
              true,
              [](P p) { return not p.force.linear_massive_neutrinos; }},
-            {"`force_density_method = assignment`",
+            {"`force_density_method = assignment` or `nufft` (not the sheet densities)",
              true,
              true,
-             [](P p) { return p.force.density_method == "assignment"; }},
-            {"`force_interpolation_method` other than `nufft`",
-             true,
-             true,
-             [](P p) { return p.force.interpolation_method != "nufft"; }},
-            {"`force_interlacing_order = 1`", true, true, [](P p) { return p.force.interlacing_order <= 1; }},
-            {"`force_early_method = none`", true, true, [](P p) { return p.force.early_method == "none"; }},
+             [](P p) { return p.force.density_method == "assignment" or p.force.density_method == "nufft"; }},
             {"`force_nbody_gauge = false`", true, true, [](P p) { return not p.force.nbody_gauge; }},
             {"`lightcone = false`", true, true, [](P p) { return not p.lightcone.enabled; }},
             {"`pofk_multipole = false`", true, true, [](P p) { return not p.pofk_multipole.enabled; }},

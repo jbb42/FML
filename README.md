@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HAWinther/FML/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/HAWinther/FML/actions/workflows/ci.yml?query=branch%3Amaster) [![Nightly accuracy checks](https://github.com/HAWinther/FML/actions/workflows/nightly.yml/badge.svg)](https://github.com/HAWinther/FML/actions/workflows/nightly.yml) [![contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/HAWinther/FML/issues) [![HitCount](https://hits.dwyl.com/HAWinther/FML.svg?style=flat-square)](http://hits.dwyl.com/HAWinther/FML)
 
-**This is FML 2.0.** The library is constantly under construction. The changes since 1.0 are in the [changelog](FML/CHANGELOG.md); for the old version see [Version 1.0](#version-10). Development happens in the FMLDevelop branch.
+**This is FML 2.0.** The library is constantly under construction. The changes since 1.0 are in the [changelog](FML/CHANGELOG.md); for the old version see [Version 1.0](#version-10). Development happens in the master branch.
 
 **FML is a C++17 library for large-scale-structure cosmology.** It started as a set of general building blocks for
 working in parallel: grids that do FFTs, particle containers, mass assignment and PDE solvers, where the library takes
@@ -36,14 +36,15 @@ cosmological model you add.
 - **Lightweight.** You need a C++17 compiler and make. FFTW (Fourier transforms) and GSL (splines, ODEs) are used by
   most of the library; MPI, OpenMP, Lua, HDF5, CGAL and Python are optional and only needed by the modules that use
   them. There are no large dependencies such as Boost: the multigrid solvers, halo finders, KD-tree, FFTLog, samplers,
-  the Boltzmann solver and so on are all part of the library.
+  the Boltzmann solver and so on are all part of the library. This now includes the Delaunay triangulation: ZOBOV and
+  the ORIGAMI halos no longer need CGAL, and once the DTFE is ported (in progress) CGAL will be optional everywhere.
 - **Any cosmological model.** The physics is implemented once and shared: the same background and the same
   quasi-static gravity (μ and Σ) drive the Einstein–Boltzmann solver, the growth factors, LPT, the halo model and the
   simulations. A new model (dark energy, modified gravity, interacting dark sectors, ...) is a header and an entry in
   a registry for the Einstein–Boltzmann solver and everything built on its background, and the gravity models of
   SimulationCode use the same quasi-static definitions. Some twenty models are included.
 - **Programs as examples.** SimulationCode (formerly COLASolver), SnapshotAnalyzer, the Einstein–Boltzmann solver,
-  CosmologyFitting and AMRCode were written to show what can be done with the library. They have grown into codes that
+  CosmologyFitting, AMRCode and TreePMCode were written to show what can be done with the library. They have grown into codes that
   are useful in their own right, and they are also the most demanding tests of the building blocks.
 - **Tested and validated.** About 200 test programs compare with analytic results, manufactured solutions,
   conservation laws and external codes (CLASS, CAMB, CCL, FAST-PT, MG-PICOLA, ...). They run in CI on every push with
@@ -67,23 +68,31 @@ cosmological model you add.
 **Simulations**
 - [SimulationCode](FML/SimulationCode/README.md): a complete PM/COLA N-body code driven by a parameter file. Many
   cosmologies and theories of gravity (f(R), DGP, symmetron, dilaton, Jordan–Brans–Dicke, cubic Galileon, reduced
-  Horndeski, coupled and interacting dark energy, dark scattering, μ–Σ), screening solved exactly with multigrid or
+  Horndeski, coupled and interacting dark energy, the Fading Dark Sector, dark scattering, μ–Σ), screening solved exactly with multigrid or
   approximated, massive neutrinos, separate CDM and baryons, lightcones, and power spectra, bispectra, halos and
   more computed on the fly.
 - The pieces to build your own: Gaussian and non-Gaussian initial conditions (N-GenIC compatible), 1LPT–3LPT and
-  arbitrary-order LPT, PM forces and time stepping (COLA, FastPM, BullFrog), short-range forces for P3M/TreePM, and
+  arbitrary-order LPT, PM forces and time stepping (COLA, FastPM, also with a scale-dependent kick, and BullFrog,
+  which can start from the Big Bang), initial conditions made by stepping from the Big Bang
+  ([StepFromBigBang](FML/StepFromBigBang/README.md): BullFrog, a new step exact to third-order LPT, and a
+  scale-dependent hybrid for massive neutrinos and modified gravity), short-range forces for P3M/TreePM, and
   modified-gravity solvers.
-- Smaller, newer codes: an [AMR N-body code](FML/AMRCode/README.md), [wave dark matter](FML/WaveDarkMatter/README.md)
+- Smaller, newer codes: an [AMR N-body code](FML/AMRCode/README.md) (RAMSES-like), a [TreePM N-body code](FML/TreePMCode/README.md)
+  (GADGET-like, individual time steps), [wave dark matter](FML/WaveDarkMatter/README.md)
   (Schrödinger–Poisson), and gas dynamics with [finite volumes](FML/Hydrodynamics/README.md) and
-  [SPH](FML/SPH/README.md).
+  [SPH](FML/SPH/README.md). A moving-mesh (AREPO-style) solver is planned; its tessellation is done (below).
 
 **Analysing simulations and surveys**
 - Power spectra, multipoles, bispectra and higher polyspectra; pair counting and 2- and 3-point correlation
   functions.
 - Surveys: power-spectrum multipoles with window functions, and BAO reconstruction.
 - Halos and structures: friends-of-friends (also relaxed FoF), spherical-overdensity masses, a phase-space halo and
-  subhalo finder, merger histories, void finders (ZOBOV, voxel watershed, spherical), Delaunay tessellations and the
-  DTFE, and cosmic-web classification.
+  subhalo finder, merger histories, void finders (ZOBOV, voxel watershed, spherical), the DTFE, and cosmic-web
+  classification.
+- FML's own [Delaunay triangulation and periodic Voronoi tessellation](FML/Triangulation/DELAUNAY.md) (2D and
+  3D): exact predicates, MPI parallel for any distribution of the particles with results bitwise identical for any
+  number of tasks, fast updates when the points move, no dependencies, and 1.5–4 times faster than CGAL. The DTFE,
+  the watershed, ZOBOV and the ORIGAMI halos use it by default; CGAL's tessellation is an option.
 - Summary statistics: counts-in-cells, kNN distributions, density-split and marked statistics, Minkowski functionals,
   weak-lensing maps, and HOD mocks and baryonification.
 - [SnapshotAnalyzer](FML/SnapshotAnalyzer/README.md): all of this on Gadget snapshots from a parameter file.
@@ -93,30 +102,42 @@ cosmological model you add.
   perturbations, CMB and matter spectra, lensing) for ΛCDM and many extensions, validated against CLASS.
 - Perturbation theory: one-loop SPT, Lagrangian and IR-resummed Eulerian PT for biased tracers in redshift space,
   TNS and EFTofLSS, and hybrid-bias spectra.
-- Nonlinear power spectra: Halofit, HMcode-2016/2020, a general halo model, ReACT, EuclidEmulator2, and spherical
-  collapse with screening.
+- Nonlinear power spectra: Halofit, HMcode-2016/2020, a general halo model, ReACT (modified gravity, dark energy,
+  massive neutrinos and coupled dark matter such as the Fading Dark Sector), EuclidEmulator2, and spherical collapse
+  with screening.
 
 **Inference**
-- MCMC (adaptive Metropolis–Hastings) and HMC samplers, cosmological fits with supernova, BAO, BBN and CMB
-  likelihoods, and trainable neural-network emulators.
+- MCMC (adaptive Metropolis–Hastings, an emcee-like affine-invariant ensemble sampler), nested sampling for the Bayesian
+  evidence (PolyChord-like slice sampling or MultiNest-like ellipsoids), importance reweighting of existing chains, HMC and microcanonical (MCLMC, MAMS) samplers, a minimizer with
+  profile likelihoods, and
+  [cosmological fits](FML/CosmologyFitting/README.md) with supernovae (Pantheon+, DES-SN5YR, DES-Dovekie, Union3), BAO
+  and RSD (DESI DR1/DR2, BOSS, eBOSS), DESI DR1 ShapeFit and full-shape power spectra, KiDS-1000 cosmic shear, BBN and
+  the CMB (Planck 2018 plik_lite, low-ℓ and lensing, Planck PR4 CamSpec, ACT DR6 lensing), and trainable
+  neural-network emulators.
 - [Field-level inference](FML/FieldLevel/README.md) with linear, LPT and particle-mesh forward models and their
-  adjoints, on slabs or pencils.
+  adjoints, on slabs or pencils, and joint sampling of the field, amplitude and bias with replica-exchange tempering.
 
 The [capability matrix](FML/CAPABILITIES.md) lists every module with its scope, dependencies, parallel behaviour and
 tests, and the [website](https://fml.wintherscoming.no/) explains the methods.
 
 ## Example
 
-The power spectrum of a particle catalogue. Positions are in [0, 1), and every MPI task keeps the particles in its
-slab:
+The power spectrum of a particle catalogue, with your own particle type distributed over the MPI tasks
+([`FML/QuickStart/example/pofk.cpp`](FML/QuickStart/example/pofk.cpp)):
 
 ```cpp
+// Quick start 1: the power spectrum of a particle catalogue.
+//
+// Your own particle type, distributed over the MPI tasks, and P(k) with cloud-in-cell assignment and interlacing. The
+// catalogue is uniformly random, so P(k) is the shot noise 1/n: we check that.
 #include <FML/ComputePowerSpectra/ComputePowerSpectrum.h>
 #include <FML/MPIParticles/MPIParticles.h>
 #include <FML/RandomGenerator/RandomGenerator.h>
+
+#include <cmath>
 #include <iostream>
 
-// Any particle type with get_pos() works: no base class needed
+// Any type with get_pos() (positions in the box [0,1)) works as a particle: no base class needed
 struct Particle {
     double x[3];
     double * get_pos() { return x; }
@@ -124,27 +145,38 @@ struct Particle {
 };
 
 int main() {
-    // A uniform random catalogue in the unit box
-    std::vector<Particle> catalogue(100000);
-    FML::RANDOM::RandomGenerator rng;
+    // The same random catalogue on every task (box units)
+    const size_t Npart = 200000;
+    std::vector<Particle> catalogue(Npart);
+    FML::RANDOM::RandomGenerator rng(1234);
     for (auto & p : catalogue)
         for (auto & x : p.x)
             x = rng.generate_uniform();
 
-    // Distribute the particles over the MPI tasks
+    // Distribute it: every task keeps the particles in its part of the box
     FML::PARTICLE::MPIParticles<Particle> part;
-    part.create(catalogue.data(), catalogue.size(), 2 * catalogue.size() / FML::NTasks, FML::xmin_domain,
-                FML::xmax_domain, true);
+    part.create(catalogue, 2 * Npart / FML::NTasks + 1000, FML::PARTICLE::Input::Replicated);
 
-    // P(k) on a 128^3 grid with cloud-in-cell assignment and interlacing
-    FML::CORRELATIONFUNCTIONS::PowerSpectrumBinning<3> pofk(64);
+    // P(k) on a 64^3 grid, CIC with interlacing, without subtracting the shot noise
+    const int Nmesh = 64;
+    FML::CORRELATIONFUNCTIONS::PowerSpectrumBinning<3> pofk(Nmesh / 2);
+    pofk.subtract_shotnoise = false;
     FML::CORRELATIONFUNCTIONS::compute_power_spectrum<3>(
-        128, part.get_particles_ptr(), part.get_npart(), part.get_npart_total(), pofk, "CIC", true);
-    pofk.scale(1000.0); // a box of 1000 Mpc/h: k in h/Mpc, P in (Mpc/h)^3
+        Nmesh, part.get_particles_ptr(), part.get_npart(), part.get_npart_total(), pofk, "CIC", true);
 
-    if (FML::ThisTask == 0)
+    // In a box of 1000 Mpc/h: k in h/Mpc, P in (Mpc/h)^3. The shot noise is V/N
+    const double box = 1000.0, shotnoise = box * box * box / double(Npart);
+    pofk.scale(box);
+    double mean = 0.0;
+    for (int i = 0; i < pofk.n; i++)
+        mean += pofk.pofk[i] / shotnoise / pofk.n;
+    if (FML::ThisTask == 0) {
+        std::cout << "# k [h/Mpc]   P(k) [(Mpc/h)^3]   P / shot noise\n";
         for (int i = 0; i < pofk.n; i++)
-            std::cout << pofk.kbin[i] << " " << pofk.pofk[i] << "\n";
+            std::cout << pofk.kbin[i] << " " << pofk.pofk[i] << " " << pofk.pofk[i] / shotnoise << "\n";
+        std::cout << "Mean P / shot noise = " << mean << " (expected 1)\n";
+    }
+    return std::abs(mean - 1.0) < 0.05 ? 0 : 1;
 }
 ```
 
@@ -155,12 +187,15 @@ c++ -std=c++17 -O3 -I. -DUSE_FFTW pofk.cpp FML/Global/Global.cpp -lfftw3 -o pofk
 mpicxx -std=c++17 -O3 -I. -DUSE_MPI -DUSE_FFTW pofk.cpp FML/Global/Global.cpp -lfftw3_mpi -lfftw3 -o pofk  # with MPI
 ```
 
-Each module folder has examples (`example/`) and a README with its conventions.
+[QuickStart](FML/QuickStart/README.md) has this and two more short programs: a particle-mesh N-body simulation in
+about 60 lines, and the same calculation with the particles on slabs, on pencils and on a Peano–Hilbert curve. Each
+module folder also has examples (`example/`) and a README with its conventions.
 
 ## Building
 
 You need a C++17 compiler and make. FFTW is needed for anything with Fourier transforms. MPI, OpenMP, GSL, Lua, HDF5,
-CGAL and Python are optional and only needed by the modules that use them. Set paths and compilers in
+CGAL and Python are optional and only needed by the modules that use them (CGAL now only for the DTFE, which is being
+moved to FML's own triangulation). The tests also run in single precision (`SINGLE_PRECISION_FFTW`) every night. Set paths and compilers in
 `FML/Makefile.local`; the defaults are in [Makefile.config](FML/Makefile.config).
 
 ```sh
@@ -215,6 +250,8 @@ a method in a new regime.
 FML is developed by Hans A. Winther. Many people have helped improve it, among them Bartolomeo Fiorini, Guilherme
 Brando, Kazuya Koyama, Daniela Saadeh, Herman Sletmoen and Renate Mauland-Hus. The two main developers these days are Claude and Codex.
 
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
 Except for third-party code carrying separate license notices, FML's original source code is licensed under the GNU
@@ -226,6 +263,8 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public 
 
 Third-party code retains its existing copyright and license notices. In particular, `FML/Global/SystemMemory.h`
 carries a CC BY 3.0 notice; this GPL statement does not relicense that file. Its compatibility or replacement must be
-resolved before distributing a combined GPL-covered work that includes it. Other bundled third-party components and
+resolved before distributing a combined GPL-covered work that includes it. `FML/Emulator/EMantis` is a port of e-MANTIS
+(GPL-3.0-or-later, its `COPYING`), and `FML/Emulator/Bacco` a port of baccoemu (MIT, its `LICENSE`, which must be kept
+with copies); the baccoemu networks are not distributed with FML (`get_data.sh` downloads them). Other bundled third-party components and
 external dependencies remain subject to their respective licenses. This statement covers source code and does not
 change the licensing of separately published documentation.

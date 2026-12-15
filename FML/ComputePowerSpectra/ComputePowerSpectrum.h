@@ -25,6 +25,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <FML/Global/Global.h>
+#include <FML/Interpolation/DistributedDeposit.h>
 #include <FML/Interpolation/ParticleGridInterpolation.h>
 #include <FML/LPT/Reconstruction.h>        // For particles->redshiftspace
 #include <FML/MPIParticles/MPIParticles.h> // Only for compute_multipoles from particles
@@ -111,7 +112,7 @@ namespace FML {
                                     PowerSpectrumBinning<N> & pofk,
                                     std::string density_assignment_method,
                                     bool interlacing,
-                                    const FML::Domain & domain = FML::domain);
+                                    const FML::Domain & domain = FML::default_particle_domain);
 
         //================================================================================
         /// @brief Brute force (but aliasing free) computation of the power spectrum.
@@ -293,7 +294,7 @@ namespace FML {
                                   PolyspectrumBinning<N, ORDER, COMPACT> & polyofk,
                                   std::string density_assignment_method,
                                   bool interlacing,
-                                    const FML::Domain & domain = FML::domain);
+                                  const FML::Domain & domain = FML::default_particle_domain);
 
         //================================================================================
         /// @brief Computes the polyspectrum \f$ P(k_1,k_2,\ldots,k_{\rm ORDER}) = \left<\delta(k_1)\cdots\delta(k_{\rm
@@ -832,9 +833,19 @@ namespace FML {
                 Pell_all[idim] = Pell;
             }
 
-            // Allocate density grid (decomposed as the particles)
-            auto density_k = FML::GRID::make_grid<Grid<N>>(Ngrid, nleft, nright, part.get_domain());
+            // Allocate density grid: decomposed as the particles if the grid type can be (an FFTWGrid has its own
+            // slabs; other grids Slab or Pencil domains), else its own layout and the deposit for any domain
+            const FML::Domain & domain = part.get_domain();
+            const bool grid_follows = FML::GRID::is_fftwgrid_v<Grid<N>> ?
+                                          domain.is_slab() :
+                                          (domain.is_slab() or domain.holds<FML::PencilDomain>());
+            auto density_k =
+                FML::GRID::make_grid<Grid<N>>(Ngrid,
+                                              nleft,
+                                              nright,
+                                              grid_follows ? domain : FML::Domain::uniform_slab(FML::NTasks));
             density_k.add_memory_label("FFTWGrid::compute_power_spectrum_multipoles::density_k");
+            const bool local = FML::same_partition(domain, density_k.decomposition());
 
             // Loop over all the N axes we are going to put the particles
             // into redshift space
@@ -854,7 +865,17 @@ namespace FML {
 
                 // Bin particles to grid
                 density_k.set_grid_status_real(true);
-                if (interlacing) {
+                if (not local) {
+
+                    FML::INTERPOLATION::particles_to_fourier_grid_any_domain<N, T>(part.get_particles_ptr(),
+                                                                                   part.get_npart(),
+                                                                                   part.get_npart_total(),
+                                                                                   density_k,
+                                                                                   density_assignment_method,
+                                                                                   interlacing);
+                    deconvolve_window_function_fourier<N>(density_k, density_assignment_method);
+
+                } else if (interlacing) {
 
                     // Bin to grid and interlaced grid and deconvolve window function
                     FML::INTERPOLATION::particles_to_fourier_grid_interlacing(part.get_particles_ptr(),
@@ -932,11 +953,31 @@ namespace FML {
             const int nleft = nleftright.first;
             const int nright = nleftright.second + (interlacing ? 1 : 0);
 
-            // Bin particles to grid (decomposed as the domain of the particles: the fiducial FML::domain unless given)
-            auto density_k = FML::GRID::make_grid<Grid<N>>(Ngrid, nleft, nright, domain);
+            // The grid: decomposed as the particles (domain: the default particle domain unless given) if the grid type
+            // can be (an FFTWGrid has its own slabs; other grids Slab or Pencil domains), else its own layout.
+            // Particles on the grid's partition are deposited locally, others (e.g. on a PeanoHilbert domain) with the
+            // deposit for any domain (Interpolation/DistributedDeposit.h)
+            const bool grid_follows = FML::GRID::is_fftwgrid_v<Grid<N>> ?
+                                          domain.is_slab() :
+                                          (domain.is_slab() or domain.holds<FML::PencilDomain>());
+            auto density_k =
+                FML::GRID::make_grid<Grid<N>>(Ngrid,
+                                              nleft,
+                                              nright,
+                                              grid_follows ? domain : FML::Domain::uniform_slab(FML::NTasks));
             density_k.add_memory_label("FFTWGrid::compute_power_spectrum::density_k");
 
-            if (interlacing) {
+            if (not FML::same_partition(domain, density_k.decomposition())) {
+
+                FML::INTERPOLATION::particles_to_fourier_grid_any_domain<N, T>(part,
+                                                                               NumPart,
+                                                                               NumPartTotal,
+                                                                               density_k,
+                                                                               density_assignment_method,
+                                                                               interlacing);
+                deconvolve_window_function_fourier<N>(density_k, density_assignment_method);
+
+            } else if (interlacing) {
 
                 // Bin to grid using interlaced grids to produce a fourier space density field
                 FML::INTERPOLATION::particles_to_fourier_grid_interlacing(part,
@@ -1235,6 +1276,34 @@ namespace FML {
                 return true;
             }
 
+            /// Run run(configurations, mesh) on the configurations in groups by the mesh they are integrated on. With a
+            /// padded (dealiasing) mesh != Nmesh: a configuration whose shells' upper edges sum to at most 2 pi Nmesh
+            /// (|n_1 + ... + n_ORDER| < Nmesh along every axis) cannot wrap around the source mesh, so its sum over
+            /// the source mesh is the same as over the padded one (up to round-off) for (mesh / Nmesh)^N less work:
+            /// those are integrated on Nmesh, the others on mesh. The same groups on every task
+            template <int ORDER, class Run>
+            void for_each_mesh_group(const std::vector<std::array<int, ORDER>> & configs,
+                                     const std::vector<double> & khigh,
+                                     int Nmesh,
+                                     int mesh,
+                                     Run && run) {
+                if (mesh == Nmesh) {
+                    run(configs, Nmesh);
+                    return;
+                }
+                std::vector<std::array<int, ORDER>> on_source, on_padded;
+                for (const auto & cfg : configs) {
+                    double sum = 0.0;
+                    for (auto bin : cfg)
+                        sum += khigh[bin];
+                    (sum <= 2.0 * M_PI * Nmesh ? on_source : on_padded).push_back(cfg);
+                }
+                if (not on_source.empty())
+                    run(on_source, Nmesh);
+                if (not on_padded.empty())
+                    run(on_padded, mesh);
+            }
+
             /// The weight of a Fourier mode in the shell of a bin: 0 or 1 from where the cell centre is
             /// (polyspectrum_uses_mode), or with shell_overlap_weights the fraction of the cell inside the shell
             /// (ShellOverlap.h). The ball overlaps are remembered per cell (up to the symmetries of the grid) and edge,
@@ -1356,7 +1425,8 @@ namespace FML {
                     requested_kmax = std::max(requested_kmax, bins.khigh[bin]);
             const int mesh = detail::polyspectrum_work_mesh_like<ORDER>(like, Nmesh, {requested_kmax}, bins.dealias);
             detail::PolyspectrumShellWeights<N, ORDER> shell_weight(bins);
-            auto build = [&](int bin) {
+            // The shell of a bin on the mesh target (Nmesh or the padded mesh)
+            auto build_on = [&](int target) { return [&, target](int bin) {
                 auto field = make_grid_like(like, Nmesh, 0, 0);
                 field.set_grid_status_real(false);
                 for (auto index : field.get_fourier_range()) {
@@ -1365,46 +1435,48 @@ namespace FML {
                     field.get_fourier_wavevector_and_norm2_by_index(index, wave, k2);
                     field.set_fourier_from_index(index, shell_weight(field, wave, k2, bin));
                 }
-                if (mesh != Nmesh) {
+                if (target != Nmesh) {
                     auto & memory = bins.statistics.memory;
                     memory.padding_source_bytes =
                         std::max(memory.padding_source_bytes, field.allocated_storage_bytes());
                     if constexpr (is_fftwgrid) {
-                        FFTWGrid<N> padded(mesh);
+                        FFTWGrid<N> padded(target);
                         FML::GRID::FourierResamplingPlan<N> plan(field, padded);
                         plan.apply(field, padded);
                         memory.remapping_bytes = std::max(memory.remapping_bytes, plan.workspace_storage_bytes());
                         field = std::move(padded);
                     } else {
-                        field = FML::GRID::resize_fourier_grid(field, mesh);
+                        field = FML::GRID::resize_fourier_grid(field, target);
                     }
                 }
                 field.fftw_c2r();
                 return field;
-            };
-            detail::ShellCache<N, ORDER, Grid<N>> cache(bins.n,
-                                                        mesh,
-                                                        configs,
-                                                        bins.options,
-                                                        bins.statistics,
-                                                        bins.statistics.geometry_shell_builds,
-                                                        build,
-                                                        detail::shell_bytes_like(like, mesh));
+            }; };
             std::fill(bins.N123.begin(), bins.N123.end(), 0.0);
             const double measure = std::pow(2 * M_PI, N);
-            const double norm = std::pow(1.0 / mesh / (2 * M_PI), N);
-            detail::integrate_configurations<N, ORDER>(
-                cache,
-                configs,
-                bins.options.reduction_batch_size,
-                bins.statistics.geometry_reduction_batches,
-                [&](auto cfg, double sum) {
-                    double value = sum * norm;
-                    // Counts are integers (round-off below 0.5); with overlap weights any positive count
-                    if (value * measure < (bins.shell_overlap_weights ? 1e-6 : 0.5))
-                        value = 0;
-                    detail::store_permutations<N, ORDER>(bins, bins.N123, cfg, value);
-                });
+            detail::for_each_mesh_group<ORDER>(configs, bins.khigh, Nmesh, mesh, [&](const auto & group, int target) {
+                detail::ShellCache<N, ORDER, Grid<N>> cache(bins.n,
+                                                            target,
+                                                            group,
+                                                            bins.options,
+                                                            bins.statistics,
+                                                            bins.statistics.geometry_shell_builds,
+                                                            build_on(target),
+                                                            detail::shell_bytes_like(like, target));
+                const double norm = std::pow(1.0 / target / (2 * M_PI), N);
+                detail::integrate_configurations<N, ORDER>(
+                    cache,
+                    group,
+                    bins.options.reduction_batch_size,
+                    bins.statistics.geometry_reduction_batches,
+                    [&](auto cfg, double sum) {
+                        double value = sum * norm;
+                        // Counts are integers (round-off below 0.5); with overlap weights any positive count
+                        if (value * measure < (bins.shell_overlap_weights ? 1e-6 : 0.5))
+                            value = 0;
+                        detail::store_permutations<N, ORDER>(bins, bins.N123, cfg, value);
+                    });
+            });
             bins.mark_bincount_computed(Nmesh);
             detail::finish_memory_report(bins);
         }
@@ -1483,7 +1555,8 @@ namespace FML {
                 bins.kmean[bin] = count ? metadata[3 * bin] / count : bins.kbin[bin];
                 bins.pofk[bin] = count ? metadata[3 * bin + 1] / count : 0.0;
             }
-            auto build = [&](int bin) {
+            // The shell of a bin on the mesh target (Nmesh or the padded mesh)
+            auto build_on = [&](int target) { return [&, target](int bin) {
                 auto field = make_grid_like(input, Nmesh, 0, 0);
                 field.set_grid_status_real(false);
                 for (auto index : input.get_fourier_range()) {
@@ -1497,42 +1570,45 @@ namespace FML {
                                                      FML::GRID::FloatType(fraction) * input.get_fourier_from_index(index) :
                                                      FML::GRID::ComplexType(0.0));
                 }
-                if (mesh != Nmesh) {
+                if (target != Nmesh) {
                     auto & memory = bins.statistics.memory;
                     memory.padding_source_bytes =
                         std::max(memory.padding_source_bytes, field.allocated_storage_bytes());
                     if constexpr (is_fftwgrid) {
-                        FFTWGrid<N> padded(mesh);
+                        FFTWGrid<N> padded(target);
                         FML::GRID::FourierResamplingPlan<N> plan(field, padded);
                         plan.apply(field, padded);
                         memory.remapping_bytes = std::max(memory.remapping_bytes, plan.workspace_storage_bytes());
                         field = std::move(padded);
                     } else {
-                        field = FML::GRID::resize_fourier_grid(field, mesh);
+                        field = FML::GRID::resize_fourier_grid(field, target);
                     }
                 }
                 field.fftw_c2r();
                 return field;
-            };
-            detail::ShellCache<N, ORDER, Grid<N>> cache(bins.n,
-                                                     mesh,
-                                                     configs,
-                                                     bins.options,
-                                                     bins.statistics,
-                                                     bins.statistics.field_shell_builds,
-                                                     build,
-                                                     detail::shell_bytes_like(input, mesh));
+            }; };
             std::fill(bins.P123.begin(), bins.P123.end(), 0.0);
-            const double norm = std::pow(1.0 / mesh / (2 * M_PI), N);
-            detail::integrate_configurations<N, ORDER>(
-                cache,
-                configs,
-                bins.options.reduction_batch_size,
-                bins.statistics.field_reduction_batches,
-                [&](auto cfg, double sum) {
-                    const double count = bins.N123[bins.get_index_from_coord(cfg)];
-                    detail::store_permutations<N, ORDER>(bins, bins.P123, cfg, count > 0 ? sum * norm / count : 0.0);
-                });
+            detail::for_each_mesh_group<ORDER>(configs, bins.khigh, Nmesh, mesh, [&](const auto & group, int target) {
+                detail::ShellCache<N, ORDER, Grid<N>> cache(bins.n,
+                                                         target,
+                                                         group,
+                                                         bins.options,
+                                                         bins.statistics,
+                                                         bins.statistics.field_shell_builds,
+                                                         build_on(target),
+                                                         detail::shell_bytes_like(input, target));
+                const double norm = std::pow(1.0 / target / (2 * M_PI), N);
+                detail::integrate_configurations<N, ORDER>(
+                    cache,
+                    group,
+                    bins.options.reduction_batch_size,
+                    bins.statistics.field_reduction_batches,
+                    [&](auto cfg, double sum) {
+                        const double count = bins.N123[bins.get_index_from_coord(cfg)];
+                        detail::store_permutations<N, ORDER>(
+                            bins, bins.P123, cfg, count > 0 ? sum * norm / count : 0.0);
+                    });
+            });
             detail::finish_memory_report(bins);
         }
     } // namespace CORRELATIONFUNCTIONS

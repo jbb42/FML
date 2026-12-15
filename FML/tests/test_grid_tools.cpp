@@ -51,7 +51,7 @@ std::vector<Particle<N>> random_particles(size_t n, unsigned int seed, std::vect
             p.pos[idim] = p.q[idim] = dist(gen);
         if (all)
             all->push_back(p);
-        if (p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain)
+        if (FML::default_particle_domain.contains(FML::ThisTask, p.pos))
             local.push_back(p);
     }
     return local;
@@ -115,7 +115,7 @@ void test_nufft(int nmesh, size_t npart, double epsilon, double sigma = 2.0) {
     }
     FML::MaxOverTasks(&maxerr);
     FML::MaxOverTasks(&maxval);
-    check_local(maxerr < 10 * epsilon * maxval,
+    check_local(maxerr < 10 * std::max(epsilon, FML::TESTS::grid_tol(0.0, 1e-6)) * maxval,
                 "NUFFT type 1 (" + std::to_string(N) + "D, eps = " + sci(epsilon) + ", sigma = " + sci(sigma) +
                     ") matches direct sum: max rel err " + sci(maxerr / maxval));
 
@@ -140,14 +140,14 @@ void test_nufft(int nmesh, size_t npart, double epsilon, double sigma = 2.0) {
     maxval = 0.0;
     size_t ilocal = 0;
     for (size_t ip = 0; ip < all.size(); ip++) {
-        if (not(all[ip].pos[0] >= FML::xmin_domain and all[ip].pos[0] < FML::xmax_domain))
+        if (not(FML::default_particle_domain.contains(FML::ThisTask, all[ip].pos)))
             continue;
         maxerr = std::max(maxerr, std::abs(fnufft[ilocal++] - fdirect[ip]));
         maxval = std::max(maxval, std::abs(fdirect[ip]));
     }
     FML::MaxOverTasks(&maxerr);
     FML::MaxOverTasks(&maxval);
-    check_local(maxerr < 10 * epsilon * maxval,
+    check_local(maxerr < 10 * std::max(epsilon, FML::TESTS::grid_tol(0.0, 1e-6)) * maxval,
                 "NUFFT type 2 (" + std::to_string(N) + "D, eps = " + sci(epsilon) + ", sigma = " + sci(sigma) +
                     ") matches direct sum: max rel err " + sci(maxerr / maxval));
 }
@@ -262,6 +262,63 @@ void test_redistribution_suite() {
     }
 }
 
+
+// The rank-1 lattices of generate_interlacing_shifts (orders 3 to 63 without a half-cell or sub-lattice scheme):
+// M distinct shifts in [0, 1), and the shift average A(n) = |sum_j exp(2 pi i n.s_j)| / M of every alias n with
+// |n_i| <= 3 is 1 if n.g = 0 mod M and 0 otherwise. The leading aliases (one nonzero n_i, |n_i| <= 2: (1,0,0),
+// (2,0,0)) are always cancelled
+template <int N>
+void check_rank1_interlacing() {
+    bool ok = true;
+    int ntested = 0;
+    for (int M = 3; M < 64; M++) {
+        const auto g = FML::INTERPOLATION::rank1_interlacing_generator<N>(M);
+        if (g[0] == 0)
+            continue;
+        ntested++;
+        const auto shifts = FML::INTERPOLATION::generate_interlacing_shifts<N>(M, 1.0);
+        ok = ok and int(shifts.size()) == M;
+        for (size_t i = 0; i < shifts.size(); i++) {
+            for (auto x : shifts[i])
+                ok = ok and x >= 0.0 and x < 1.0;
+            for (size_t j = 0; j < i; j++)
+                ok = ok and shifts[i] != shifts[j];
+        }
+        std::array<int, N> n{};
+        const int R = 3, side = 2 * R + 1;
+        int total = 1;
+        for (int d = 0; d < N; d++)
+            total *= side;
+        for (int idx = 0; idx < total; idx++) {
+            int rest = idx, ndot = 0, nnonzero = 0, nmax = 0;
+            for (int d = 0; d < N; d++) {
+                n[d] = rest % side - R;
+                rest /= side;
+                ndot += n[d] * g[d];
+                nnonzero += n[d] != 0;
+                nmax = std::max(nmax, std::abs(n[d]));
+            }
+            if (nnonzero == 0)
+                continue;
+            std::complex<double> sum = 0.0;
+            for (auto & s : shifts) {
+                double phase = 0.0;
+                for (int d = 0; d < N; d++)
+                    phase += n[d] * s[d];
+                sum += std::polar(1.0, 2 * M_PI * phase);
+            }
+            const double A = std::abs(sum) / M;
+            const bool survives = ((ndot % M) + M) % M == 0;
+            ok = ok and std::abs(A - (survives ? 1.0 : 0.0)) < 1e-10;
+            if (nnonzero == 1 and nmax <= 2)
+                ok = ok and not survives;
+        }
+    }
+    check_local(ok and ntested > 40,
+                "generate_interlacing_shifts: rank-1 lattices in " + std::to_string(N) + "D (" +
+                    std::to_string(ntested) + " orders; A(n) is 0 or 1, the leading aliases cancel)");
+}
+
 int main(int argc, char ** argv) {
 #ifdef USE_MPI
     std::vector<std::vector<int>> outgoing(FML::NTasks);
@@ -327,7 +384,8 @@ int main(int argc, char ** argv) {
             maxerr = std::max(maxerr, std::abs(grid.get_real_from_index(real_index) - fshift(x)));
         }
         FML::MaxOverTasks(&maxerr);
-        check_local(maxerr < 1e-10, "shift_grid_fourier is exact for a band-limited field (err " + sci(maxerr) + ")");
+        check_local(maxerr < FML::TESTS::grid_tol(1e-10, 1e-5),
+                    "shift_grid_fourier is exact for a band-limited field (err " + sci(maxerr) + ")");
     }
 
     //===========================================================
@@ -376,11 +434,13 @@ int main(int argc, char ** argv) {
         }
         bool threw = false;
         try {
-            FML::INTERPOLATION::generate_interlacing_shifts<3>(3, 1.0);
+            FML::INTERPOLATION::generate_interlacing_shifts<3>(65, 1.0);
         } catch (std::runtime_error &) {
             threw = true;
         }
-        check_local(ok and threw, "generate_interlacing_shifts (orders 2, 4, 8, 16 in 3D; 3 is rejected)");
+        check_local(ok and threw, "generate_interlacing_shifts (orders 2, 4, 8, 16 in 3D; 65 is rejected)");
+        check_rank1_interlacing<2>();
+        check_rank1_interlacing<3>();
     }
 
     //===========================================================
@@ -402,7 +462,10 @@ int main(int argc, char ** argv) {
         FFTWGrid<3> exact(n);
         FML::NUFFT::particles_to_fourier_grid_nufft<3>(part.data(), part.size(), NumPartTot, exact, 1e-8);
         std::vector<double> err;
-        for (int order : {1, 2, 4, 8, 64}) {
+        // The half-cell and sub-lattice schemes (1, 2, 4, 8, 64), then the rank-1 lattices (3, 7, 13) and the
+        // diagonal refinement (16)
+        const std::vector<int> orders = {1, 2, 4, 8, 64, 3, 7, 13, 16};
+        for (int order : orders) {
             FFTWGrid<3> grid(n);
             FML::INTERPOLATION::particles_to_fourier_grid_interlaced<3>(part.data(),
                                                                         part.size(),
@@ -428,14 +491,24 @@ int main(int argc, char ** argv) {
             FML::SumOverTasks(&sum_ref);
             err.push_back(std::sqrt(sum_err / sum_ref));
         }
-        if (FML::ThisTask == 0)
-            std::cout << "       PCS, k < kNy/2: rms error vs exact for interlacing order 1,2,4,8,64: " << err[0] << " "
-                      << err[1] << " " << err[2] << " " << err[3] << " " << err[4] << "\n";
+        if (FML::ThisTask == 0) {
+            std::cout << "       PCS, k < kNy/2: rms error vs exact for interlacing order";
+            for (size_t i = 0; i < orders.size(); i++)
+                std::cout << " " << orders[i] << ": " << err[i];
+            std::cout << "\n";
+        }
         // Half-cell shifts cancel the odd alias images (the largest, n = (1,0,0)). After that the error is
         // dominated by the even images (n = (2,0,0), ...) which only quarter-cell shifts (order 4^3 = 64) cancel
         check_local(err[1] < 0.1 * err[0] and err[2] < 1.01 * err[1] and err[3] < 1.01 * err[1] and
                         err[4] < 0.1 * err[3],
                     "Interlacing of order 1, 2, 4, 8, 64 reduces aliasing as expected");
+        // The rank-1 lattices also cancel the even images: 3 grids beat 8 half-cell grids, 7 beat 64 quarter cells.
+        // 16 (diagonal refinement) leaves (4,0,0) like 64. With float grids 13 reaches the round-off floor (~2e-7
+        // here, 5e-8 in double), so there it is only required to be clearly below 7
+        check_local(err[5] < 0.5 * err[3] and err[6] < 0.2 * err[4] and
+                        err[7] < FML::TESTS::grid_tol(0.2, 0.5) * err[6] and
+                        std::abs(err[8] / err[4] - 1.0) < 0.1,
+                    "Interlacing with the rank-1 lattices of order 3, 7, 13 reduces aliasing as expected");
     }
 
     //===========================================================
@@ -452,7 +525,7 @@ int main(int argc, char ** argv) {
         double maxerr = 0.0, maxval = 0.0;
         size_t ilocal = 0;
         for (auto & p : all) {
-            if (not(p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain))
+            if (not(FML::default_particle_domain.contains(FML::ThisTask, p.pos)))
                 continue;
             std::array<double, 3> f{};
             for (int i0 = -n / 2 + 1; i0 < n / 2; i0++)
@@ -509,7 +582,7 @@ int main(int argc, char ** argv) {
                 p.pos[idim] = q[idim] + psi(q, idim);
                 p.pos[idim] -= std::floor(p.pos[idim]);
             }
-            if (p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain)
+            if (FML::default_particle_domain.contains(FML::ThisTask, p.pos))
                 part.push_back(p);
         }
 
@@ -534,7 +607,7 @@ int main(int argc, char ** argv) {
         double maxerr = 0.0;
         int outside = 0;
         for (auto & t : tracers) {
-            if (not(t.pos[0] >= FML::xmin_domain and t.pos[0] < FML::xmax_domain))
+            if (not(FML::default_particle_domain.contains(FML::ThisTask, t.pos)))
                 outside = 1;
             double best = 1e10;
             std::array<int, 3> i0;
@@ -557,7 +630,7 @@ int main(int argc, char ** argv) {
         }
         FML::MaxOverTasks(&maxerr);
         FML::MaxOverTasks(&outside);
-        check_local(ntracers == size_t(Np * Np * Np) and outside == 0 and maxerr < 1e-10,
+        check_local(ntracers == size_t(Np * Np * Np) and outside == 0 and maxerr < FML::TESTS::grid_tol(1e-10, 1e-6),
                     "sheet_tracers are at q + s + Psi(q + s) (max err " + sci(maxerr) + ")");
 
         // Sheet density with R = 2 on a 32^3 grid equals the density of the analytic tracers
@@ -574,7 +647,7 @@ int main(int argc, char ** argv) {
                 p.pos[idim] = q[idim] + psi(q, idim);
                 p.pos[idim] -= std::floor(p.pos[idim]);
             }
-            if (p.pos[0] >= FML::xmin_domain and p.pos[0] < FML::xmax_domain)
+            if (FML::default_particle_domain.contains(FML::ThisTask, p.pos))
                 analytic.push_back(p);
         }
         FFTWGrid<3> density_ref(nmesh, 1, 2);
@@ -586,14 +659,14 @@ int main(int argc, char ** argv) {
         density_ref.fftw_r2c();
         double maxdiff = 0.0, maxref = 0.0;
         for (auto && fourier_index : density.get_fourier_range()) {
-            maxdiff = std::max(maxdiff,
+            maxdiff = std::max<double>(maxdiff,
                                std::abs(density.get_fourier_from_index(fourier_index) -
                                         density_ref.get_fourier_from_index(fourier_index)));
-            maxref = std::max(maxref, std::abs(density_ref.get_fourier_from_index(fourier_index)));
+            maxref = std::max<double>(maxref, std::abs(density_ref.get_fourier_from_index(fourier_index)));
         }
         FML::MaxOverTasks(&maxdiff);
         FML::MaxOverTasks(&maxref);
-        check_local(maxdiff < 1e-8 * maxref,
+        check_local(maxdiff < FML::TESTS::grid_tol(1e-8, 1e-5) * maxref,
                     "particles_to_fourier_grid_sheet (R = 2) equals the analytic sheet density");
 
         // The same with the exact Fourier modes of the tracers (NUFFT)
@@ -613,10 +686,10 @@ int main(int argc, char ** argv) {
                                                        1e-8);
         maxdiff = maxref = 0.0;
         for (auto && fourier_index : density_nufft.get_fourier_range()) {
-            maxdiff = std::max(maxdiff,
+            maxdiff = std::max<double>(maxdiff,
                                std::abs(density_nufft.get_fourier_from_index(fourier_index) -
                                         density_nufft_ref.get_fourier_from_index(fourier_index)));
-            maxref = std::max(maxref, std::abs(density_nufft_ref.get_fourier_from_index(fourier_index)));
+            maxref = std::max<double>(maxref, std::abs(density_nufft_ref.get_fourier_from_index(fourier_index)));
         }
         FML::MaxOverTasks(&maxdiff);
         FML::MaxOverTasks(&maxref);
@@ -660,7 +733,7 @@ int main(int argc, char ** argv) {
             maxdiff =
                 std::max(maxdiff, std::fabs(double(g1.get_real_from_index(index)) - g2.get_real_from_index(index)));
         FML::MaxOverTasks(&maxdiff);
-        check_local(nok == 1 and maxdiff < 1e-12,
+        check_local(nok == 1 and maxdiff < FML::TESTS::grid_tol(1e-12, 1e-5),
                     "sort_particles_by_position = stable sort by block, density unchanged (" + sci(maxdiff) + ")");
     }
 
@@ -699,7 +772,7 @@ int main(int argc, char ** argv) {
             }
             FML::MaxOverTasks(&maxdiff);
             FML::MaxOverTasks(&maxdiff23);
-            ok = ok and maxdiff < 1e-12 and (not chunked or maxdiff23 == 0.0);
+            ok = ok and maxdiff < FML::TESTS::grid_tol(1e-12, 1e-5) and (not chunked or maxdiff23 == 0.0);
             info += " " + method + ": " + sci(maxdiff) + (chunked ? " (2 = 3 threads: " + sci(maxdiff23) + ")" : "");
         }
         check_local(ok, "particles_to_grid with threads equals one thread, deterministic:" + info);

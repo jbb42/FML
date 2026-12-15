@@ -13,8 +13,8 @@
 <a href="#Window">4. The survey window and the window matrix</a><br>
 <a href="#Recon">5. BAO reconstruction</a><br>
 <a href="#Validation">6. Example and validation</a><br>
-<a href="#References">Method references and scope</a><br>
-<a href="#Convergence">External comparisons and window convergence</a><br>
+<a href="#Convergence">7. External comparisons and window convergence</a><br>
+<a href="#References">8. Method references and scope</a><br>
 </p>
 
 <header class="entry-header text-center">
@@ -45,7 +45,7 @@ A galaxy survey is not a periodic box: the number density varies across the sky 
 </figure>
 
 <p>
-<b>Pencils.</b> Compiled with <tt>-DFML_SURVEY_PENCIL_MESH</tt> the survey meshes are <a href="pencilgrid.php" style="display: inline">$\texttt{PencilGrid}$s</a> on the pencils of <tt>FML::domain</tt> (<tt>FML::set_domain(FML::Domain::uniform_pencil(px, py))</tt>); the multipoles, windows and reconstruction work the same way.
+<b>Pencils.</b> Compiled with <tt>-DFML_SURVEY_PENCIL_MESH</tt> the survey meshes are <a href="pencilgrid.php" style="display: inline">$\texttt{PencilGrid}$s</a> on the pencils of <tt>FML::default_particle_domain</tt> (<tt>FML::set_default_particle_domain(FML::Domain::uniform_pencil(px, py))</tt>); the multipoles, windows and reconstruction work the same way.
 </p>
 
 <header class="entry-header text-center">
@@ -190,3 +190,9 @@ auto reconstructed = estimate_power(shifted.data, randoms, geometry, options, &a
 <p>
 The FFT multipole estimator follows <a href="https://arxiv.org/abs/1505.05341" style="display: inline">Bianchi et al. (2015)</a>, and correlation-space window mixing follows <a href="https://arxiv.org/abs/1511.07799" style="display: inline">Wilson et al. (2017)</a>. FML implements its own finite-band window matrix and compares selected estimator/window outputs with <a href="https://github.com/cosmodesi/pypower" style="display: inline">pypower</a>. These comparisons do not remove finite-mesh, radial-quadrature or input-band errors; see the <a href="https://github.com/HAWinther/FML/blob/master/FML/Survey/window_validation/README.md" style="display: inline">window convergence procedure</a>.
 </p>
+
+<p>
+FKP weights: <a href="https://arxiv.org/abs/astro-ph/9304022" style="display: inline">Feldman, Kaiser &amp; Peacock (1994)</a>; reconstruction in a survey: <a href="https://arxiv.org/abs/1202.0090" style="display: inline">Padmanabhan et al. (2012)</a>.
+</p>
+
+

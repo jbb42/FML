@@ -11,16 +11,17 @@ USE_FFTW            ?= true
 USE_GSL             ?= true
 USE_LUA             ?= true
 
-TARGETS := test_core test_mpi_counts test_grid_tools test_fof test_so test_so_multislab test_fnl test_kdtree test_paircount test_survey test_pofk test_reconstruction test_multigrid test_hybridbias test_hybridbias_rsd test_sphericalcollapse test_screened_collapse test_halomodel test_halomodel_reaction test_gadget test_ramses test_camb test_numcore test_fftlog test_emulator test_utils test_interpolation test_grids test_particles test_domain test_lpt test_nbody
+TARGETS := test_core test_mpi_counts test_grid_tools test_fof test_so test_so_multislab test_fnl test_kdtree test_paircount test_survey test_pofk test_reconstruction test_multigrid test_hybridbias test_hybridbias_rsd test_hybridbias_mpi test_sphericalcollapse test_screened_collapse test_halomodel test_halomodel_reaction test_gadget test_ramses test_camb test_numcore test_fftlog test_emulator test_utils test_interpolation test_grids test_particles test_domain test_lpt test_nbody
 TARGETS += test_baryonification test_numericalmethods test_interlacing_offset test_streamed_kick test_lightcone test_random_fields test_timestepping test_transfers
 TARGETS += test_fourier_resampling test_testhelpers test_review_fixes
 TARGETS += test_four_point
 TARGETS += test_cosmicweb test_short_range test_yukawa test_phase_space_halos test_control test_morphology test_environment test_pt_direct test_halo_history
+TARGETS += test_watershed_native test_origami_halos
 
 include ../Makefile.config
 
 ifeq ($(USE_FFTW),true)
-TARGETS += test_spectra test_perturbation test_four_point_fourier test_distributed_deposit
+TARGETS += test_spectra test_perturbation test_four_point_fourier test_distributed_deposit test_dtfe_native
 all: test_spectra test_perturbation test_four_point_fourier test_distributed_deposit
 endif
 
@@ -214,6 +215,10 @@ test_hybridbias: test_hybridbias.o Global.o Spline.o
 test_hybridbias_rsd: test_hybridbias_rsd.o Global.o Spline.o
 	$(LINK_EXE)
 
+# The LPT predictions of the hybrid bias spectra with the k-values shared out over the MPI tasks
+test_hybridbias_mpi: test_hybridbias_mpi.o Global.o Spline.o
+	$(LINK_EXE)
+
 # GadgetUtils (binary GADGET format; the HDF5 part only with USE_HDF5=true)
 test_gadget: test_gadget.o Global.o GadgetUtils.o
 	$(LINK_EXE)
@@ -398,6 +403,8 @@ run: $(TARGETS)
 	  OMP_NUM_THREADS=2 $(RUN) ./test_baryonification; \
 	  echo "== Running test_hybridbias_rsd with $$np task(s)"; \
 	  OMP_NUM_THREADS=2 $(RUN) ./test_hybridbias_rsd; \
+	  echo "== Running test_hybridbias_mpi with $$np task(s)"; \
+	  OMP_NUM_THREADS=2 $(RUN) ./test_hybridbias_mpi; \
 	done
 	@echo "== Running test_hybridbias"
 	@OMP_NUM_THREADS=2 $(RUN1) ./test_hybridbias
@@ -441,10 +448,38 @@ endif
 	  ! $(RUN1) ./test_numcore $${m%%:*} > numcore.log 2>&1 && grep -qF "$${m#*:}" numcore.log && echo "[PASS] test_numcore $${m%%:*} gives an error" || exit 1; \
 	done; rm -f numcore.log
 
+# The domain and pencil tests: run every night (nightly.yml), not in CI. make run-domain (NP_LIST as for run); the
+# Delaunay tessellation and the DTFE on pencils also with USE_CGAL=true
+DOMAIN_TARGETS := test_grid_decomposition test_coupling_any_domain test_fof_domain test_multigrid_domain \
+                  test_nufft_domain test_grid_generic test_complex_grids test_ghosted_cells test_ghosts_pencil \
+                  test_assignment_pencil test_cosmicweb_pencil test_eds_lpt_pencil test_glass_pencil \
+                  test_hybridbias_pencil test_interp_pencil test_lpt_pencil test_morphology_pencil \
+                  test_pencil_checkpoint test_ramses_pencil test_random_pencil test_reconstruction_pencil \
+                  test_screened_pencil test_sheet_pencil test_spectra_pencil test_sph_pencil test_voids_pencil
+ifeq ($(USE_CGAL),true)
+DOMAIN_TARGETS += test_delaunay_domain test_dtfe_pencil
+endif
+.PHONY: run-domain
+run-domain: $(DOMAIN_TARGETS)
+	@set -e; for np in $(NP_LIST); do \
+	  for t in $(DOMAIN_TARGETS); do \
+	    echo "== Running $$t with $$np task(s)"; \
+	    OMP_NUM_THREADS=1 $(RUN) ./$$t; \
+	  done; \
+	done
+
 # The grid interface
 test_grid_generic: test_grid_generic.o PencilGrid.o Global.o Spline.o ODESolver.o
 	$(LINK_EXE)
 vpath PencilGrid.cpp $(FML_ROOT)/PencilDomain
+
+# The decomposition of every grid type (grid.decomposition())
+test_grid_decomposition: test_grid_decomposition.o PencilGrid.o Global.o
+	$(LINK_EXE)
+
+# Particles and grids on different domains (P(k), N-body step)
+test_coupling_any_domain: test_coupling_any_domain.o Global.o
+	$(LINK_EXE)
 
 # FoF on a domain
 test_fof_domain: test_fof_domain.o Global.o
@@ -455,6 +490,28 @@ ifeq ($(CGAL2D),true)
 test_delaunay_domain.o: OPTIONS += -DCGAL_NDIM=2
 endif
 test_delaunay_domain: test_delaunay_domain.o Global.o
+	$(LINK_EXE)
+
+# The watershed and ZOBOV on the native tessellation (with USE_CGAL=true also compared with CGAL; 2D: TEST2D=true,
+# with CGAL also CGAL2D=true)
+ifeq ($(TEST2D),true)
+test_watershed_native.o: OPTIONS += -DTEST_NDIM=2
+endif
+ifeq ($(CGAL2D),true)
+test_watershed_native.o: OPTIONS += -DCGAL_NDIM=2 -DTEST_NDIM=2
+endif
+test_watershed_native: test_watershed_native.o Global.o
+	$(LINK_EXE)
+
+# ORIGAMIHalos on the native tessellation (with USE_CGAL=true also compared with CGAL)
+test_origami_halos: test_origami_halos.o Global.o
+	$(LINK_EXE)
+
+# The DTFE on the native tessellation (with USE_CGAL=true also compared with CGAL)
+ifeq ($(USE_MPI),true)
+TEST_DTFE_NATIVE_PENCIL = PencilGrid.o
+endif
+test_dtfe_native: test_dtfe_native.o $(TEST_DTFE_NATIVE_PENCIL) Global.o
 	$(LINK_EXE)
 
 # The DTFE on pencils (USE_CGAL=true)

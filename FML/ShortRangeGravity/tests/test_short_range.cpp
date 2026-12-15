@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <FML/NBody/NBody.h>
 #include <FML/ShortRangeGravity/LongRangePM.h>
@@ -339,6 +340,55 @@ void ghosts() {
         }
     }
 }
+void peano_hilbert_ghosts() {
+    namespace PH = FML::DOMAIN_DECOMPOSITION::PEANO_HILBERT;
+    // Uniform and clustered catalogues on a load-balanced Peano-Hilbert domain, small and wide cutoffs, a box not of
+    // unit size; the ghosts must give the forces of the replicated catalogue without duplicates
+    for (bool clustered : {false, true})
+        for (double rs : {.02, .045}) {
+            const double L = 3.0;
+            auto all = catalogue(800, clustered);
+            for (auto & p : all)
+                for (auto & x : p.position)
+                    x *= L;
+            Options o;
+            o.boxsize = L;
+            o.cutoff_tolerance = 1e-8;
+            o.split_scale = rs * L;
+            o.softening_support = .005 * L;
+            Kernel k(o);
+            const unsigned bits = 12;
+            std::vector<PH::Key> keys;
+            for (std::size_t i = FML::ThisTask; i < all.size(); i += FML::NTasks)
+                keys.push_back(PH::key_from_position({all[i].position[0] / L, all[i].position[1] / L, all[i].position[2] / L}, bits));
+            const auto domain = FML::Domain::peano_hilbert(FML::PeanoHilbertDomain::build(keys, bits, 10));
+            std::vector<Particle> local;
+            for (const auto & p : all) {
+                const double x[3] = {p.position[0] / L, p.position[1] / L, p.position[2] / L};
+                if (domain.owner(x) == FML::ThisTask)
+                    local.push_back(p);
+            }
+            auto sources = exchange_domain_ghosts(local, domain, k);
+            const auto expected = direct_sum(local, all, k);
+            const auto actual = CellList(sources.particles, k).compute(local);
+            const auto tree = Octree(sources.particles, k, {0, 8, 40}).compute(local);
+            std::set<std::uint64_t> ids;
+            for (const auto & p : sources.particles)
+                ids.insert(p.id);
+            double e = std::max(error(actual.acceleration, expected.acceleration), error(tree.acceleration, expected.acceleration));
+            FML::MaxOverTasks(&e);
+            int dup = ids.size() != sources.particles.size();
+            FML::MaxOverTasks(&dup);
+            std::uint64_t received = sources.received_particles, total = all.size();
+            FML::SumOverTasks(&received);
+            char text[200];
+            std::snprintf(text, sizeof text,
+                          "MPI Peano-Hilbert ghosts match the replicated reference without duplicates (%s, cutoff %.2f of "
+                          "the box: error %.1e, %.2f ghosts per particle)",
+                          clustered ? "clustered" : "uniform", k.cutoff() / L, e, double(received) / double(total));
+            check(e < 3e-14 and not dup, text);
+        }
+}
 void normalization_and_scaling() {
     auto p = catalogue(100);
     double total_mass = 0;
@@ -443,6 +493,91 @@ void benchmark() {
     }
 }
 
+
+/// GADGET-2's relative opening criterion on a halo in a uniform background (split scale 1.25 cells of a 64^3 grid):
+/// percentiles of the relative force error per particle against the exact sum, with the exact |acceleration| as the
+/// reference; the error falls with the tolerance, nodes are accepted, and without a reference it is the geometric tree
+void relative_opening() {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(0, 1);
+    std::normal_distribution<double> g(0, 1);
+    std::vector<Particle> p(16000);
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        p[i].id = i;
+        p[i].mass = 1;
+        if (i % 2 == 0)
+            for (auto & x : p[i].position)
+                x = u(rng);
+        else {
+            // A cuspy halo: radius r_h (u^2), isotropic
+            Vector n{g(rng), g(rng), g(rng)};
+            const double r = .03 * u(rng) * u(rng) / norm(n);
+            for (int d = 0; d < 3; ++d)
+                p[i].position[d] = std::fmod(.5 + r * n[d] + 1, 1.0);
+        }
+    }
+    Options o;
+    o.split_scale = 1.25 / 64;
+    o.softening_support = .1 / 64;
+    o.cutoff_tolerance = 1e-6;
+    Kernel k(o);
+    const auto exact = CellList(p, k).compute(p);
+    std::vector<double> reference(p.size());
+    for (std::size_t i = 0; i < p.size(); ++i)
+        reference[i] = norm(exact.acceleration[i]);
+    auto percentiles = [&](const std::vector<Vector> & a) {
+        std::vector<double> e(p.size());
+        for (std::size_t i = 0; i < p.size(); ++i)
+            e[i] = norm({a[i][0] - exact.acceleration[i][0], a[i][1] - exact.acceleration[i][1],
+                         a[i][2] - exact.acceleration[i][2]}) / std::max(reference[i], 1e-300);
+        std::sort(e.begin(), e.end());
+        // The mean error along the exact force (a bias weakens or strengthens the force systematically)
+        double bias = 0;
+        for (std::size_t i = 0; i < p.size(); ++i)
+            for (int d = 0; d < 3; ++d)
+                bias += (a[i][d] - exact.acceleration[i][d]) * exact.acceleration[i][d] /
+                        std::max(reference[i] * reference[i], 1e-300) / double(p.size());
+        return std::array<double, 4>{e[e.size() / 2], e[size_t(.9 * e.size())], e[size_t(.99 * e.size())], bias};
+    };
+    auto seconds = [](auto t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    bool falls = true, accepts = true, accurate = true;
+    double last99 = 1e100;
+    for (double tol : {.02, .005, .001, 0.0}) {
+        TreeOptions to{.5, 8, 40};
+        to.criterion = TreeOptions::Opening::relative;
+        to.relative_tolerance = tol;
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto r = Octree(p, k, to).compute(p, &reference);
+        const double dt = seconds(t0);
+        const auto e = percentiles(r.acceleration);
+        if (FML::ThisTask == 0)
+            std::printf("Relative opening %.3f: |da|/|a| median %.2e  90%% %.2e  99%% %.2e, bias %+.1e, nodes %llu, pairs %llu, %.3f s\n",
+                        tol, e[0], e[1], e[2], e[3], (unsigned long long)r.accepted_nodes,
+                        (unsigned long long)r.statistics.accepted_pairs, dt);
+        falls &= e[2] <= last99;
+        last99 = e[2];
+        accepts &= tol == 0 ? r.accepted_nodes == 0 : r.accepted_nodes > 0;
+        if (tol == .005)
+            accurate &= e[2] < .01 && std::abs(e[3]) < 1.5e-4; // without the quadrupole trace the bias is -2e-4
+        if (tol == 0)
+            accurate &= e[2] < 1e-12;
+    }
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto r = Octree(p, k, {.5, 8, 40}).compute(p);
+        const auto e = percentiles(r.acceleration);
+        if (FML::ThisTask == 0)
+            std::printf("Geometric opening 0.5: |da|/|a| median %.2e  90%% %.2e  99%% %.2e, bias %+.1e, nodes %llu, %.3f s; cell list exact\n",
+                        e[0], e[1], e[2], e[3], (unsigned long long)r.accepted_nodes, seconds(t0));
+        TreeOptions to{.5, 8, 40};
+        to.criterion = TreeOptions::Opening::relative;
+        accurate &= Octree(p, k, to).compute(p).acceleration == r.acceleration;
+    }
+    check(falls && accepts && accurate,
+          "relative (GADGET-2) opening: error falls with the tolerance, 99% below 1% and |bias| < 1.5e-4 at 0.005, geometric "
+          "without a reference");
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1 && std::string(argv[1]) == "--benchmark") {
         benchmark();
@@ -451,8 +586,10 @@ int main(int argc, char ** argv) {
 
     kernel_tests();
     backends();
+    relative_opening();
     periodic_force();
     ghosts();
+    peano_hilbert_ghosts();
     normalization_and_scaling();
     chunked_ghosts_and_errors();
     return FML::TESTS::summary("ShortRangeGravity");
